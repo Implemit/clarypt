@@ -182,9 +182,22 @@ impl HttpClient {
 
     /// GET a URL and read at most `policy.max_body_bytes` of the body.
     pub async fn get(&self, url: &str) -> Result<(reqwest::StatusCode, Vec<u8>), EgressError> {
+        self.get_with_headers(url, &[]).await
+    }
+
+    /// As [`HttpClient::get`], with extra request headers.
+    pub async fn get_with_headers(
+        &self,
+        url: &str,
+        headers: &[(&'static str, &str)],
+    ) -> Result<(reqwest::StatusCode, Vec<u8>), EgressError> {
         let url = Url::parse(url).map_err(|_| EgressError::NoHost)?;
         check_url(&self.policy, &url)?;
-        let mut resp = self.inner.get(url).send().await?;
+        let mut req = self.inner.get(url);
+        for (name, value) in headers {
+            req = req.header(*name, *value);
+        }
+        let mut resp = req.send().await?;
         let status = resp.status();
         let cap = self.policy.max_body_bytes;
         let mut body = Vec::new();

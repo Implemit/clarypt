@@ -4,6 +4,8 @@
 .env.*
 !.env.example
 *.pem
+# Public Amazon RDS CA certificates (no keys).
+!**/certs/aws-rds-global-bundle.pem
 *.key
 *.p12
 *.pfx
