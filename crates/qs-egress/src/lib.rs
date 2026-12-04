@@ -10,6 +10,7 @@
 //! The same rule is enforced again at the network layer (VPC egress rules); this
 //! crate is the first line, not the only one.
 
+pub mod dns;
 mod ip;
 mod policy;
 
@@ -52,6 +53,19 @@ pub enum EgressError {
 }
 
 impl EgressError {
+    /// A failure that may not happen on a second try: timeouts and connection
+    /// problems, never a policy refusal.
+    pub fn is_transient(&self) -> bool {
+        match self {
+            Self::Timeout | Self::Connect(_) | Self::Dns(_) => true,
+            Self::Http(e) => {
+                (e.is_timeout() || e.is_connect() || e.is_request())
+                    && Self::forbidden_in(e as &(dyn std::error::Error + 'static)).is_none()
+            }
+            _ => false,
+        }
+    }
+
     /// Find an egress refusal anywhere in an error chain (reqwest wraps resolver and redirect errors).
     pub fn forbidden_in<'a>(err: &'a (dyn std::error::Error + 'static)) -> Option<&'a EgressError> {
         let mut cur: Option<&(dyn std::error::Error + 'static)> = Some(err);
@@ -109,17 +123,8 @@ pub async fn resolve_all(policy: &Policy, host: &str, port: u16) -> Result<Vec<S
 }
 
 async fn lookup_both(name: &str, port: u16) -> Option<Vec<SocketAddr>> {
-    use hickory_resolver::TokioResolver;
-    use hickory_resolver::config::LookupIpStrategy;
-    let mut builder = TokioResolver::builder_tokio().ok()?;
-    builder.options_mut().ip_strategy = LookupIpStrategy::Ipv4AndIpv6;
-    let resolver = builder.build().ok()?;
-    // A trailing dot makes the name absolute, so no search domain is appended.
-    let fqdn = format!("{}.", name.trim_end_matches('.'));
-    let found = resolver.lookup_ip(fqdn.as_str()).await.ok()?;
-    let mut addrs: Vec<SocketAddr> = found.iter().map(|ip| SocketAddr::new(ip, port)).collect();
-    addrs.dedup();
-    (!addrs.is_empty()).then_some(addrs)
+    let ips = dns::Dns::system().ok()?.ips(name).await.ok()?;
+    Some(ips.into_iter().map(|ip| SocketAddr::new(ip, port)).collect())
 }
 
 /// Whether this machine has a route to `ip`. Asks the operating system for a route

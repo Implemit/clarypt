@@ -29,6 +29,20 @@ struct Cli {
 enum Command {
     /// Scan a server's TLS, and optionally its SSH.
     Scan(ScanArgs),
+    /// List a domain's TLS endpoints from DNS and Certificate Transparency. Nothing is scanned.
+    Discover(DiscoverArgs),
+}
+
+#[derive(clap::Args, Debug)]
+struct DiscoverArgs {
+    /// Domain name, e.g. example.com
+    domain: String,
+    /// Skip Certificate Transparency (crt.sh).
+    #[arg(long)]
+    no_ct: bool,
+    /// Print the result as JSON.
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(clap::Args, Debug)]
@@ -115,7 +129,6 @@ struct Output<'a> {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let Command::Scan(args) = cli.command;
     let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(rt) => rt,
         Err(e) => {
@@ -123,7 +136,125 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    rt.block_on(scan(args))
+    match cli.command {
+        Command::Scan(args) => rt.block_on(scan(args)),
+        Command::Discover(args) => rt.block_on(discover(args)),
+    }
+}
+
+async fn discover(args: DiscoverArgs) -> ExitCode {
+    let opts = qshift_net::discover::DiscoverOptions {
+        ct: !args.no_ct,
+        resolve: true,
+    };
+    let d = match qshift_net::discover::discover(&args.domain, opts).await {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(2);
+        }
+    };
+    if args.json {
+        return match serde_json::to_string_pretty(&d) {
+            Ok(s) => {
+                println!("{s}");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("Could not write JSON: {e}");
+                ExitCode::from(2)
+            }
+        };
+    }
+    print_discovery(&d);
+    ExitCode::SUCCESS
+}
+
+fn scan_command(c: &qshift_net::discover::Candidate) -> String {
+    let proto = match c.starttls {
+        Some(Starttls::Smtp) => " --starttls smtp",
+        Some(Starttls::Imap) => " --starttls imap",
+        Some(Starttls::Pop3) => " --starttls pop3",
+        Some(Starttls::Ldap) => " --starttls ldap",
+        Some(Starttls::Ftp) => " --starttls ftp",
+        Some(Starttls::Postgres) => " --starttls postgres",
+        None => "",
+    };
+    format!("qshift scan {}:{}{proto}", c.host, c.port)
+}
+
+fn print_discovery(d: &qshift_net::discover::Discovery) {
+    use qshift_net::discover::SourceState;
+    println!(
+        "{}: {} endpoints found, none scanned",
+        d.domain,
+        d.candidates.len()
+    );
+    if d.null_mx {
+        println!("The domain accepts no mail (null MX).");
+    }
+    if !d.candidates.is_empty() {
+        let width = d
+            .candidates
+            .iter()
+            .map(|c| c.host.len())
+            .max()
+            .unwrap_or(4)
+            .max(4);
+        println!();
+        println!(
+            "  {:<width$}  {:>5}  {:<12}  {:<16}  Next",
+            "Host", "Port", "Service", "Found in"
+        );
+        for c in &d.candidates {
+            let mut found: Vec<&str> = c
+                .sources
+                .iter()
+                .map(|s| if s.starts_with("ct:") { "CT" } else { "DNS" })
+                .collect();
+            found.dedup();
+            let next = if !c.supported {
+                "Not supported by the scanner yet".to_owned()
+            } else if c.resolves == Some(false) {
+                "No address in DNS".to_owned()
+            } else if !c.in_domain {
+                format!(
+                    "Outside {}. Test only with its owner's permission: {}",
+                    d.domain,
+                    scan_command(c)
+                )
+            } else {
+                scan_command(c)
+            };
+            println!(
+                "  {:<width$}  {:>5}  {:<12}  {:<16}  {next}",
+                c.host,
+                c.port,
+                c.service,
+                found.join(", ")
+            );
+        }
+    }
+    if !d.wildcards.is_empty() {
+        println!();
+        println!(
+            "Wildcard certificates hide some host names: *.{}",
+            d.wildcards.join(", *.")
+        );
+    }
+    for s in &d.sources {
+        match s.state {
+            SourceState::Failed => println!(
+                "Could not read {}: {}",
+                s.source,
+                s.detail.as_deref().unwrap_or("no detail")
+            ),
+            SourceState::Found | SourceState::Empty if s.detail.is_some() => {
+                println!("{}: {}", s.source, s.detail.as_deref().unwrap_or_default());
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Split `host`, `host:port` or `[v6]:port`.

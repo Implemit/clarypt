@@ -21,7 +21,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.154"
 russh = { version = "0.65.4", default-features = false, features = ["aws-lc-rs"] }
 thiserror = "2.0.21"
-tokio = { version = "1.54.1", features = ["net", "time", "io-util"] }
+tokio = { version = "1.54.1", features = ["net", "time", "io-util", "rt", "sync"] }
 
 [features]
 # Complete groups rustls lacks (SecP384r1MLKEM1024, FFDHE) with a vendored OpenSSL.

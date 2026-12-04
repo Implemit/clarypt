@@ -6,6 +6,7 @@
 //! bytes has hard size limits and a fuzz target.
 
 pub mod cbom;
+pub mod discover;
 pub mod findings;
 pub mod scan;
 pub mod ssh;
