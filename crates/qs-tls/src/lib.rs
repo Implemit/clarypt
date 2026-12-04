@@ -19,6 +19,7 @@ pub mod server_response;
 pub mod ske;
 pub mod starttls;
 pub mod suites;
+pub mod trust;
 
 pub use cert::{CertError, CertSummary, KeyInfo, SignatureInfo, summarise};
 pub use client_hello::{BuildError, ClientHelloSpec};
@@ -33,3 +34,4 @@ pub use probe::{Limits, ProbeError, ProbeResult, probe, probe_with};
 pub use server_response::{Alert, LegacyFlight, Parse, ServerHello, ServerResponse, parse_server_flight};
 pub use ske::{KeyExchangeParams, ServerKeyExchange, parse_server_key_exchange};
 pub use starttls::{Starttls, StarttlsError};
+pub use trust::{MOZILLA_STORE, TrustOutcome, TrustResult};

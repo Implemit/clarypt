@@ -9,7 +9,10 @@ use std::time::Duration;
 
 use qshift_core::{EvidenceState, FindingClass, TlsVersion};
 use qshift_egress::Policy;
-use qshift_net::{Finding, TlsOptions, confirm_ssh, probe_ssh, scan_tls, ssh_findings, tls_findings};
+use qshift_net::{
+    Finding, IpFamily, TlsOptions, confirm_ssh, probe_ssh, scan_tls, scan_tls_legs, ssh_findings,
+    tls_findings,
+};
 
 const TLS_MODERN: &str = "172.30.77.10";
 const TLS_LEGACY: &str = "172.30.77.11";
@@ -74,8 +77,37 @@ async fn tls_modern_completes_hybrid_and_has_nothing_to_fix() -> TestResult {
         .filter(|f| f.class == FindingClass::FixNow && f.control != "tls.kex.pq-unconfirmed")
         .map(|f| f.control)
         .collect();
-    assert!(real.is_empty(), "unexpected findings: {real:?}");
+    // The testbed certificate is self-signed, so no public store vouches for it.
+    assert_eq!(real, ["tls.cert.untrusted"], "unexpected findings");
     assert!(controls(&f).contains(&"tls.cert.quantum-vulnerable"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_pinned_leg_uses_only_its_address() -> TestResult {
+    if !enabled() {
+        return Ok(());
+    }
+    // An IP literal is one leg, on its own family.
+    let legs = scan_tls_legs(&policy()?, TLS_MODERN, &opts()).await;
+    assert_eq!(legs.len(), 1);
+    assert_eq!(legs[0].family, Some(IpFamily::Ipv4));
+    assert_eq!(
+        legs[0].addr.map(|a| a.ip().to_string()).as_deref(),
+        Some(TLS_MODERN)
+    );
+
+    // Pinned to the legacy server, a scan of a name reaches only that server and
+    // keeps the name for SNI and the report.
+    let mut o = opts();
+    o.address = Some(TLS_LEGACY.parse()?);
+    let r = scan_tls(&policy()?, "tls.example.test", &o).await;
+    assert_eq!(r.host, "tls.example.test");
+    assert_eq!(r.server_name.as_deref(), Some("tls.example.test"));
+    assert!(r.supports(TlsVersion::Tls10), "{:?}", r.errors);
+    for v in r.versions.iter().filter_map(|v| v.addr) {
+        assert_eq!(v.ip().to_string(), TLS_LEGACY);
+    }
     Ok(())
 }
 

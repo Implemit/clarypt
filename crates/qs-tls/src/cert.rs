@@ -51,6 +51,11 @@ pub struct CertSummary {
     pub sct_count: usize,
 }
 
+/// SHA-256 of a DER certificate, lowercase hex.
+pub fn fingerprint(der: &[u8]) -> String {
+    hex(&Sha256::digest(der))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CertError {
     #[error("certificate is not valid DER: {0}")]
@@ -107,7 +112,7 @@ pub fn summarise(der: &[u8]) -> Result<CertSummary, CertError> {
     let signature = signature_info(&sig_oid);
 
     Ok(CertSummary {
-        sha256: hex(&Sha256::digest(der)),
+        sha256: fingerprint(der),
         subject: cert.subject().to_string(),
         issuer: cert.issuer().to_string(),
         serial: hex(cert.raw_serial()),
@@ -146,7 +151,7 @@ fn ip_string(ip: &[u8]) -> String {
 }
 
 use QuantumStatus::{
-    ClassicallyBroken as Broken, QuantumResistant as Pq, QuantumVulnerable as Vuln, Unknown,
+    ClassicallyBroken as Broken, Hybrid, QuantumResistant as Pq, QuantumVulnerable as Vuln, Unknown,
 };
 
 fn key_info(oid: &str, curve: Option<&str>, bits: Option<usize>) -> KeyInfo {
@@ -180,6 +185,7 @@ fn key_info(oid: &str, curve: Option<&str>, bits: Option<usize>) -> KeyInfo {
         "2.16.840.1.101.3.4.3.18" => ("ML-DSA-65".into(), None, Pq),
         "2.16.840.1.101.3.4.3.19" => ("ML-DSA-87".into(), None, Pq),
         o if slh_dsa(o) => ("SLH-DSA".into(), None, Pq),
+        o if composite(o).is_some() => (composite(o).unwrap_or_default(), None, Hybrid),
         "2.16.840.1.101.3.4.4.1" => ("ML-KEM-512".into(), None, Pq),
         "2.16.840.1.101.3.4.4.2" => ("ML-KEM-768".into(), None, Pq),
         "2.16.840.1.101.3.4.4.3" => ("ML-KEM-1024".into(), None, Pq),
@@ -191,6 +197,37 @@ fn key_info(oid: &str, curve: Option<&str>, bits: Option<usize>) -> KeyInfo {
         bits,
         status,
     }
+}
+
+/// Composite ML-DSA (RFC 10073). One OID names both the key and the signature:
+/// an ML-DSA component and a traditional one, both of which must verify.
+const COMPOSITE: [(u8, &str, &str); 18] = [
+    (37, "ML-DSA-44", "RSA-2048 PSS"),
+    (38, "ML-DSA-44", "RSA-2048 PKCS#1 v1.5"),
+    (39, "ML-DSA-44", "Ed25519"),
+    (40, "ML-DSA-44", "ECDSA P-256"),
+    (41, "ML-DSA-65", "RSA-3072 PSS"),
+    (42, "ML-DSA-65", "RSA-3072 PKCS#1 v1.5"),
+    (43, "ML-DSA-65", "RSA-4096 PSS"),
+    (44, "ML-DSA-65", "RSA-4096 PKCS#1 v1.5"),
+    (45, "ML-DSA-65", "ECDSA P-256"),
+    (46, "ML-DSA-65", "ECDSA P-384"),
+    (47, "ML-DSA-65", "ECDSA brainpoolP256r1"),
+    (48, "ML-DSA-65", "Ed25519"),
+    (49, "ML-DSA-87", "ECDSA P-384"),
+    (50, "ML-DSA-87", "ECDSA brainpoolP384r1"),
+    (51, "ML-DSA-87", "Ed448"),
+    (52, "ML-DSA-87", "RSA-3072 PSS"),
+    (53, "ML-DSA-87", "RSA-4096 PSS"),
+    (54, "ML-DSA-87", "ECDSA P-521"),
+];
+
+fn composite(oid: &str) -> Option<String> {
+    let n: u8 = oid.strip_prefix("1.3.6.1.5.5.7.6.")?.parse().ok()?;
+    COMPOSITE
+        .iter()
+        .find(|(id, _, _)| *id == n)
+        .map(|(_, pq, classical)| format!("Composite {pq} + {classical}"))
 }
 
 fn slh_dsa(oid: &str) -> bool {
@@ -223,6 +260,13 @@ fn signature_info(oid: &str) -> SignatureInfo {
         o if slh_dsa(o) => ("SLH-DSA", Pq),
         _ => ("unknown", Unknown),
     };
+    if let Some(name) = composite(oid) {
+        return SignatureInfo {
+            algorithm: name,
+            oid: oid.to_owned(),
+            status: Hybrid,
+        };
+    }
     SignatureInfo {
         algorithm: name.to_owned(),
         oid: oid.to_owned(),
@@ -252,6 +296,47 @@ mod tests {
         assert_eq!(signature_info("1.2.840.10045.4.3.2").status, Vuln);
         assert_eq!(signature_info("2.16.840.1.101.3.4.3.25").status, Pq);
         assert_eq!(signature_info("1.1").status, Unknown);
+    }
+
+    #[test]
+    fn composite_ml_dsa_is_hybrid() {
+        let k = key_info("1.3.6.1.5.5.7.6.46", None, None);
+        assert_eq!(
+            (k.algorithm.as_str(), k.status),
+            ("Composite ML-DSA-65 + ECDSA P-384", Hybrid)
+        );
+        let s = signature_info("1.3.6.1.5.5.7.6.37");
+        assert_eq!(
+            (s.algorithm.as_str(), s.status),
+            ("Composite ML-DSA-44 + RSA-2048 PSS", Hybrid)
+        );
+        assert_eq!(
+            key_info("1.3.6.1.5.5.7.6.54", None, None).algorithm,
+            "Composite ML-DSA-87 + ECDSA P-521"
+        );
+        // Neighbours on the same arc are not composites.
+        assert_eq!(signature_info("1.3.6.1.5.5.7.6.36").status, Unknown);
+        assert_eq!(key_info("1.3.6.1.5.5.7.6.55", None, None).status, Unknown);
+        let ids: Vec<u8> = COMPOSITE.iter().map(|c| c.0).collect();
+        assert_eq!(ids, (37..=54).collect::<Vec<u8>>());
+    }
+
+    #[test]
+    fn rfc10073_test_certificate() {
+        let der = include_bytes!("../testdata/rfc10073-mldsa65-ecdsa-p256.der");
+        let c = summarise(der).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(c.key.algorithm, "Composite ML-DSA-65 + ECDSA P-256");
+        assert_eq!((c.key.status, c.signature.status), (Hybrid, Hybrid));
+        assert_eq!(c.signature.oid, "1.3.6.1.5.5.7.6.45");
+        assert!(c.self_issued);
+        assert_eq!(
+            c.sha256,
+            "fe9146b4063068802981d6836cf92f24d66e6755b5e3da47151e8f85340c3901"
+        );
+        // Self-signed, so no store vouches for it. The issuer lookup fails before any
+        // signature is checked, so this is untrusted rather than unsupported.
+        let t = crate::trust::validate(&[der.to_vec()], "www.example.test", 1_800_000_000);
+        assert_eq!(t.outcome, crate::TrustOutcome::UnknownIssuer, "{t:?}");
     }
 
     #[test]

@@ -148,13 +148,22 @@ fn version_label(v: TlsVersion) -> &'static str {
 
 /// Build the CBOM. `serial` is a UUID (without the `urn:uuid:` prefix) and
 /// `timestamp` an RFC 3339 time, both supplied by the caller so output is testable.
-pub fn cbom(tls: Option<&TlsReport>, ssh: Option<&SshServer>, serial: &str, timestamp: &str) -> Value {
+/// `tls` holds one report per leg. Each leg's protocol entries name the address
+/// they were seen on; certificates and algorithms shared by legs appear once.
+pub fn cbom(tls: &[TlsReport], ssh: Option<&SshServer>, serial: &str, timestamp: &str) -> Value {
     let mut algs = Algorithms::default();
     let mut components: Vec<Value> = Vec::new();
     let mut dependencies: Vec<Value> = Vec::new();
 
-    if let Some(r) = tls.filter(|r| r.reachable()) {
-        let leg = format!("{}:{}", r.host, r.port);
+    let mut seen = std::collections::HashSet::new();
+    for r in tls.iter().filter(|r| r.reachable()) {
+        let (leg, on) = match (r.family, r.addr) {
+            (Some(f), Some(a)) => (
+                format!("{}:{}/{}", r.host, r.port, a.ip()),
+                format!("{}:{} ({} {})", r.host, r.port, f.label(), a.ip()),
+            ),
+            _ => (format!("{}:{}", r.host, r.port), format!("{}:{}", r.host, r.port)),
+        };
         let group_refs: Vec<String> = r
             .groups
             .iter()
@@ -177,6 +186,11 @@ pub fn cbom(tls: Option<&TlsReport>, ssh: Option<&SshServer>, serial: &str, time
                 Some(&cert.key.oid),
             );
             let key_ref = format!("crypto/key/{}", cert.sha256);
+            let cert_ref = format!("crypto/certificate/{}", cert.sha256);
+            if !seen.insert(cert_ref.clone()) {
+                cert_refs.push(cert_ref);
+                continue;
+            }
             let mut key_props = json!({ "type": "public-key", "algorithmRef": key_alg });
             if let (Some(bits), Some(m)) = (cert.key.bits, key_props.as_object_mut()) {
                 m.insert("size".into(), json!(bits));
@@ -187,7 +201,6 @@ pub fn cbom(tls: Option<&TlsReport>, ssh: Option<&SshServer>, serial: &str, time
                 "name": format!("{} public key", cert.key.algorithm),
                 "cryptoProperties": { "assetType": "related-crypto-material", "relatedCryptoMaterialProperties": key_props }
             }));
-            let cert_ref = format!("crypto/certificate/{}", cert.sha256);
             components.push(json!({
                 "type": "cryptographic-asset",
                 "bom-ref": cert_ref,
@@ -246,7 +259,7 @@ pub fn cbom(tls: Option<&TlsReport>, ssh: Option<&SshServer>, serial: &str, time
             components.push(json!({
                 "type": "cryptographic-asset",
                 "bom-ref": proto_ref,
-                "name": format!("TLS {} on {leg}", version_label(v.version)),
+                "name": format!("TLS {} on {on}", version_label(v.version)),
                 "cryptoProperties": {
                     "assetType": "protocol",
                     "protocolProperties": {
@@ -369,7 +382,7 @@ mod tests {
     fn ssh_cbom_links_protocol_to_algorithms() {
         let s = ssh_sample();
         let bom = cbom(
-            None,
+            &[],
             Some(&s),
             "00000000-0000-4000-8000-000000000000",
             "2026-12-04T00:00:00Z",
@@ -498,6 +511,9 @@ mod tests {
                     sct_count: 2,
                 },
             }],
+            family: None,
+            no_route: false,
+            chains: Vec::new(),
             errors: Vec::new(),
         }
     }
@@ -554,7 +570,7 @@ mod tests {
     fn tls_cbom_is_complete_and_resolves() {
         let r = tls_sample();
         let bom = cbom(
-            Some(&r),
+            std::slice::from_ref(&r),
             None,
             "00000000-0000-4000-8000-000000000001",
             "2026-12-04T00:00:00Z",
@@ -598,7 +614,7 @@ mod tests {
         if let Ok(path) = std::env::var("QSHIFT_CBOM_SAMPLE") {
             let ssh = ssh_sample();
             let full = cbom(
-                Some(&r),
+                std::slice::from_ref(&r),
                 Some(&ssh),
                 "00000000-0000-4000-8000-000000000002",
                 "2026-12-04T00:00:00Z",
@@ -614,7 +630,7 @@ mod tests {
             v.support = VersionSupport::Refused(qshift_tls::Refusal::NoAnswer);
         }
         let bom = cbom(
-            Some(&r),
+            std::slice::from_ref(&r),
             None,
             "00000000-0000-4000-8000-000000000003",
             "2026-12-04T00:00:00Z",

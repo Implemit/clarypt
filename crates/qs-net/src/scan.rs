@@ -2,12 +2,13 @@
 //! confirmation, and every certificate seen. The result keeps evidence states
 //! and errors so a missing answer is never read as a pass.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use qshift_core::tls::GROUPS;
 use qshift_core::{EvidenceState, TlsVersion};
 use qshift_egress::Policy;
+use qshift_tls::trust::TrustResult;
 use qshift_tls::{
     CertSummary, GroupOutcome, Limits, Starttls, SuiteScan, Target, VersionResult, VersionSupport,
     confirm_group, confirmable, enumerate_suites, probe_groups, probe_versions, summarise,
@@ -22,6 +23,8 @@ pub struct TlsOptions {
     pub server_name: Option<String>,
     pub limits: Limits,
     pub pause: Duration,
+    /// Connect only to this address. `scan_tls_legs` sets one per address family.
+    pub address: Option<IpAddr>,
 }
 
 impl TlsOptions {
@@ -32,6 +35,7 @@ impl TlsOptions {
             server_name: None,
             limits: Limits::default(),
             pause: Duration::from_millis(50),
+            address: None,
         }
     }
 }
@@ -54,6 +58,14 @@ pub struct CertEvidence {
     pub cert: CertSummary,
 }
 
+/// One certificate chain as a server sent it, and what the trust store says of it.
+#[derive(Debug, Clone, Serialize)]
+pub struct ChainEvidence {
+    /// SHA-256 of each certificate, leaf first, in the order sent.
+    pub certificates: Vec<String>,
+    pub trust: TrustResult,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct TlsReport {
     pub host: String,
@@ -61,10 +73,17 @@ pub struct TlsReport {
     pub starttls: Option<Starttls>,
     pub server_name: Option<String>,
     pub addr: Option<SocketAddr>,
+    /// `ipv4` or `ipv6` when the leg was pinned to one address family.
+    pub family: Option<IpFamily>,
+    /// The scanner has no route to this family, so the leg was not assessed.
+    /// This says nothing about the host.
+    pub no_route: bool,
     pub versions: Vec<VersionResult>,
     pub suites: Vec<SuiteScan>,
     pub groups: Vec<GroupEvidence>,
     pub certificates: Vec<CertEvidence>,
+    /// Each distinct chain seen, with its trust result.
+    pub chains: Vec<ChainEvidence>,
     /// Set when the leg could not be assessed in full.
     pub errors: Vec<String>,
 }
@@ -121,31 +140,95 @@ fn is_dns_name(host: &str) -> bool {
     host.parse::<std::net::IpAddr>().is_err()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IpFamily {
+    Ipv4,
+    Ipv6,
+}
+
+impl IpFamily {
+    pub const fn of(ip: IpAddr) -> Self {
+        if ip.is_ipv4() { Self::Ipv4 } else { Self::Ipv6 }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Ipv4 => "IPv4",
+            Self::Ipv6 => "IPv6",
+        }
+    }
+}
+
+/// Scan each address family as its own leg: the first IPv4 and the first IPv6
+/// address the name resolves to, each pinned for every connection of its leg. An IP
+/// literal, or a pinned address in `opts`, is one leg.
+pub async fn scan_tls_legs(policy: &Policy, host: &str, opts: &TlsOptions) -> Vec<TlsReport> {
+    if opts.address.is_some() || !is_dns_name(host.trim_start_matches('[').trim_end_matches(']')) {
+        return vec![scan_tls(policy, host, opts).await];
+    }
+    let Ok(addrs) = qshift_egress::resolve_all(policy, host, opts.port).await else {
+        // Records the resolution error the usual way.
+        return vec![scan_tls(policy, host, opts).await];
+    };
+    let mut legs = Vec::new();
+    for family in [IpFamily::Ipv4, IpFamily::Ipv6] {
+        let Some(addr) = addrs.iter().find(|a| IpFamily::of(a.ip()) == family) else {
+            continue;
+        };
+        let mut leg_opts = opts.clone();
+        leg_opts.address = Some(addr.ip());
+        if qshift_egress::has_route(addr.ip()) {
+            legs.push(scan_tls(policy, host, &leg_opts).await);
+        } else {
+            let mut r = empty_report(host, &leg_opts);
+            r.addr = Some(*addr);
+            r.no_route = true;
+            r.errors
+                .push(format!("No {} route from this scanner", family.label()));
+            legs.push(r);
+        }
+    }
+    legs
+}
+
+fn empty_report(host: &str, opts: &TlsOptions) -> TlsReport {
+    TlsReport {
+        host: host.to_owned(),
+        port: opts.port,
+        starttls: opts.starttls,
+        server_name: opts
+            .server_name
+            .clone()
+            .or_else(|| is_dns_name(host).then(|| host.to_owned())),
+        addr: None,
+        family: opts
+            .address
+            .or_else(|| host.trim_start_matches('[').trim_end_matches(']').parse().ok())
+            .map(IpFamily::of),
+        no_route: false,
+        versions: Vec::new(),
+        suites: Vec::new(),
+        groups: Vec::new(),
+        certificates: Vec::new(),
+        chains: Vec::new(),
+        errors: Vec::new(),
+    }
+}
+
 pub async fn scan_tls(policy: &Policy, host: &str, opts: &TlsOptions) -> TlsReport {
-    let server_name = opts
-        .server_name
-        .clone()
-        .or_else(|| is_dns_name(host).then(|| host.to_owned()));
+    let mut report = empty_report(host, opts);
+    let server_name = report.server_name.clone();
+    // A pinned leg connects to its address; SNI and names stay those of the host.
+    let pinned = opts.address.map(|ip| ip.to_string());
     let target = Target {
         policy,
-        host,
+        host: pinned.as_deref().unwrap_or(host),
         port: opts.port,
         server_name: server_name.clone(),
         limits: opts.limits,
         pause: opts.pause,
         starttls: opts.starttls,
-    };
-    let mut report = TlsReport {
-        host: host.to_owned(),
-        port: opts.port,
-        starttls: opts.starttls,
-        server_name,
-        addr: None,
-        versions: Vec::new(),
-        suites: Vec::new(),
-        groups: Vec::new(),
-        certificates: Vec::new(),
-        errors: Vec::new(),
     };
 
     match probe_versions(&target).await {
@@ -214,7 +297,21 @@ pub async fn scan_tls(policy: &Policy, host: &str, opts: &TlsOptions) -> TlsRepo
         }
     }
 
+    let name = report.server_name.clone().unwrap_or_else(|| host.to_owned());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
     for chain in chains {
+        let hashes: Vec<String> = chain
+            .iter()
+            .map(|der| qshift_tls::cert::fingerprint(der))
+            .collect();
+        if !hashes.is_empty() && !report.chains.iter().any(|c| c.certificates == hashes) {
+            report.chains.push(ChainEvidence {
+                certificates: hashes,
+                trust: qshift_tls::trust::validate(&chain, &name, now),
+            });
+        }
         for (position, der) in chain.iter().enumerate() {
             match summarise(der) {
                 Ok(cert) => {

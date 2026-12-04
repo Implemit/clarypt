@@ -11,8 +11,10 @@ pub mod scan;
 pub mod ssh;
 pub mod ssh_confirm;
 
-pub use findings::{Finding, ssh_findings, tls_findings};
-pub use scan::{CertEvidence, GroupEvidence, TlsOptions, TlsReport, scan_tls};
+pub use findings::{Finding, legs_findings, ssh_findings, tls_findings};
+pub use scan::{
+    CertEvidence, ChainEvidence, GroupEvidence, IpFamily, TlsOptions, TlsReport, scan_tls, scan_tls_legs,
+};
 pub use ssh::{Identification, KexInit, SshDecodeError, SshProbeError, SshServer, probe_ssh};
 pub use ssh_confirm::{
     KexEvidence, SshConfirmError, SshConfirmation, confirm_kex, confirm_ssh, confirmable_kex,

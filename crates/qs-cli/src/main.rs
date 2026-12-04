@@ -8,10 +8,10 @@ use qshift_core::{EvidenceState, FindingClass, Severity, TlsVersion};
 use qshift_egress::Policy;
 use qshift_net::findings::sort;
 use qshift_net::{
-    Finding, KexEvidence, SshServer, TlsOptions, TlsReport, confirm_ssh, probe_ssh, scan_tls, ssh_findings,
-    tls_findings,
+    Finding, KexEvidence, SshServer, TlsOptions, TlsReport, confirm_ssh, legs_findings, probe_ssh,
+    scan_tls_legs, ssh_findings,
 };
-use qshift_tls::{Starttls, VersionSupport};
+use qshift_tls::{Starttls, TrustOutcome, VersionSupport};
 use serde::Serialize;
 
 #[derive(Parser, Debug)]
@@ -105,7 +105,8 @@ impl From<Level> for Severity {
 
 #[derive(Serialize)]
 struct Output<'a> {
-    tls: Option<&'a TlsReport>,
+    /// One report per address family scanned.
+    tls: &'a [TlsReport],
     ssh: Option<&'a SshServer>,
     ssh_kex: &'a [KexEvidence],
     ssh_error: Option<String>,
@@ -167,16 +168,16 @@ async fn scan(args: ScanArgs) -> ExitCode {
     let mut assessed = false;
 
     let tls = if args.no_tls {
-        None
+        Vec::new()
     } else {
         let starttls = args.starttls.map(Starttls::from);
         let mut opts = TlsOptions::new(port.unwrap_or_else(|| starttls.map_or(443, Starttls::default_port)));
         opts.starttls = starttls;
         opts.pause = Duration::from_millis(args.pause_ms);
-        let report = scan_tls(&policy, &host, &opts).await;
-        assessed |= report.reachable();
-        findings.extend(tls_findings(&report));
-        Some(report)
+        let legs = scan_tls_legs(&policy, &host, &opts).await;
+        assessed |= legs.iter().any(TlsReport::reachable);
+        findings.extend(legs_findings(&legs));
+        legs
     };
 
     let mut ssh_kex = Vec::new();
@@ -204,7 +205,7 @@ async fn scan(args: ScanArgs) -> ExitCode {
     sort(&mut findings);
 
     if let Some(path) = &args.cbom
-        && let Err(e) = write_cbom(path, tls.as_ref(), ssh.as_ref())
+        && let Err(e) = write_cbom(path, &tls, ssh.as_ref())
     {
         eprintln!("Could not write the CBOM to {}: {e}", path.display());
         return ExitCode::from(2);
@@ -212,7 +213,7 @@ async fn scan(args: ScanArgs) -> ExitCode {
 
     if args.json {
         let out = Output {
-            tls: tls.as_ref(),
+            tls: &tls,
             ssh: ssh.as_ref(),
             ssh_kex: &ssh_kex,
             ssh_error: ssh_error.clone(),
@@ -226,7 +227,7 @@ async fn scan(args: ScanArgs) -> ExitCode {
             }
         }
     } else {
-        if let Some(r) = &tls {
+        for r in &tls {
             print_tls(r);
         }
         if let Some(s) = &ssh {
@@ -257,11 +258,7 @@ async fn scan(args: ScanArgs) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn write_cbom(
-    path: &std::path::Path,
-    tls: Option<&TlsReport>,
-    ssh: Option<&SshServer>,
-) -> std::io::Result<()> {
+fn write_cbom(path: &std::path::Path, tls: &[TlsReport], ssh: Option<&SshServer>) -> std::io::Result<()> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
@@ -295,8 +292,9 @@ fn print_tls(r: &TlsReport) {
         .starttls
         .map(|p| format!(" via STARTTLS ({p:?})"))
         .unwrap_or_default();
-    let addr = r.addr.map(|a| format!("  {}", a.ip())).unwrap_or_default();
-    println!("{}:{}{via}{addr}", r.host, r.port);
+    let family = r.family.map(|f| format!("  {}", f.label())).unwrap_or_default();
+    let addr = r.addr.map(|a| format!(" {}", a.ip())).unwrap_or_default();
+    println!("{}:{}{via}{family}{addr}", r.host, r.port);
     if !r.reachable() {
         for e in &r.errors {
             println!("  Not assessed: {e}");
@@ -341,6 +339,21 @@ fn print_tls(r: &TlsReport) {
             c.cert.signature.algorithm,
             date(c.cert.not_after)
         );
+    }
+    for chain in &r.chains {
+        let trust = match chain.trust.outcome {
+            TrustOutcome::Trusted => "trusted",
+            TrustOutcome::UnknownIssuer => "not trusted: unknown issuer",
+            TrustOutcome::Expired => "not trusted: expired",
+            TrustOutcome::NotYetValid => "not trusted: not yet valid",
+            TrustOutcome::NameMismatch => "not trusted: wrong name",
+            TrustOutcome::BadSignature => "not trusted: bad signature",
+            TrustOutcome::WrongPurpose => "not trusted: not for TLS servers",
+            TrustOutcome::UnsupportedAlgorithm => "untested: algorithm not supported by the verifier",
+            TrustOutcome::Invalid => "not trusted: invalid chain",
+            TrustOutcome::NotChecked => "not checked",
+        };
+        println!("  {:<14}{trust} ({})", "Trust", chain.trust.store);
     }
     for e in &r.errors {
         println!("  Partly assessed: {e}");

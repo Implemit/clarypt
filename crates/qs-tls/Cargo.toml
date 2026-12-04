@@ -24,6 +24,7 @@ thiserror = "2.0.21"
 x509-parser = "0.18.1"
 tokio = { version = "1.54.1", features = ["net", "time", "io-util"] }
 tokio-rustls = { version = "0.26.6", default-features = false }
+webpki-roots = "1.0.12"
 # Second confirmation engine, built from source so ML-KEM groups are present
 # on every platform. Off by default; the scanner node and releases turn it on.
 openssl = { version = "0.10.82", features = ["vendored"], optional = true }
@@ -33,4 +34,6 @@ tokio-openssl = { version = "0.6.5", optional = true }
 openssl = ["dep:openssl", "dep:tokio-openssl"]
 
 [dev-dependencies]
+rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "aws_lc_rs"] }
+time = "0.3"
 tokio = { version = "1.54.1", features = ["rt", "macros"] }

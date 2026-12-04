@@ -51,6 +51,54 @@ fn finding(
 use EvidenceState::{Completed, Offered, Selected};
 use FindingClass::{EcosystemBlocked, FixNow};
 
+/// Findings across the legs of one target. Each control appears once, with the
+/// highest severity any leg gave it. When more than one leg was assessed, an item
+/// seen on only some legs names them, e.g. `TLS 1.0 (IPv6 only)`.
+pub fn legs_findings(legs: &[TlsReport]) -> Vec<Finding> {
+    let assessed: Vec<&TlsReport> = legs.iter().filter(|r| r.reachable()).collect();
+    let per_leg: Vec<Vec<Finding>> = assessed.iter().map(|r| tls_findings(r)).collect();
+    if per_leg.len() < 2 {
+        return per_leg.into_iter().next().unwrap_or_default();
+    }
+    let label = |i: usize| {
+        assessed[i]
+            .family
+            .map_or_else(|| format!("leg {}", i + 1), |f| f.label().to_owned())
+    };
+    let mut out: Vec<Finding> = Vec::new();
+    for leg in &per_leg {
+        for f in leg {
+            match out.iter_mut().find(|o| o.control == f.control) {
+                Some(o) => {
+                    o.severity = o.severity.max(f.severity);
+                    for item in &f.items {
+                        if !o.items.contains(item) {
+                            o.items.push(item.clone());
+                        }
+                    }
+                }
+                None => out.push(f.clone()),
+            }
+        }
+    }
+    for f in &mut out {
+        for item in &mut f.items {
+            let on: Vec<usize> = (0..per_leg.len())
+                .filter(|&i| {
+                    per_leg[i]
+                        .iter()
+                        .any(|g| g.control == f.control && g.items.contains(item))
+                })
+                .collect();
+            if on.len() < per_leg.len() {
+                let names: Vec<String> = on.iter().map(|&i| label(i)).collect();
+                *item = format!("{item} ({} only)", names.join(", "));
+            }
+        }
+    }
+    out
+}
+
 pub fn tls_findings(r: &TlsReport) -> Vec<Finding> {
     let mut out = Vec::new();
     if !r.reachable() {
@@ -277,7 +325,85 @@ pub fn tls_findings(r: &TlsReport) -> Vec<Finding> {
             ));
         }
     }
+    trust_findings(r, &mut out);
     out
+}
+
+/// Chains the trust store rejects. Unsupported algorithms are untested, not untrusted,
+/// so they raise nothing here.
+fn trust_findings(r: &TlsReport, out: &mut Vec<Finding>) {
+    use qshift_tls::TrustOutcome as T;
+    // Mail servers on port 25 deliver to each other without checking certificates,
+    // unless MTA-STS or DANE says otherwise.
+    let opportunistic = r.starttls == Some(qshift_tls::Starttls::Smtp) && r.port == 25;
+    let level = if opportunistic {
+        Severity::Low
+    } else {
+        Severity::Medium
+    };
+    let leaf_subject = |hash: &str| {
+        r.certificates
+            .iter()
+            .find(|c| c.cert.sha256 == hash)
+            .map_or_else(|| hash.to_owned(), |c| c.cert.subject.clone())
+    };
+    let add =
+        |out: &mut Vec<Finding>, control: &'static str, title: &str, fix: &'static str, item: String| {
+            if let Some(f) = out.iter_mut().find(|f| f.control == control) {
+                if !f.items.contains(&item) {
+                    f.items.push(item);
+                }
+            } else {
+                out.push(finding(control, level, FixNow, Selected, title, vec![item], fix));
+            }
+        };
+    for chain in &r.chains {
+        let Some(leaf) = chain.certificates.first() else {
+            continue;
+        };
+        let item = format!("{} ({})", leaf_subject(leaf), chain.trust.store);
+        match chain.trust.outcome {
+            T::UnknownIssuer => add(
+                out,
+                "tls.cert.untrusted",
+                "Certificate does not chain to a trusted root",
+                "Use a certificate from a public CA, and send the full chain including intermediates.",
+                item,
+            ),
+            T::NameMismatch => add(
+                out,
+                "tls.cert.name-mismatch",
+                "Certificate is not valid for this name",
+                "Reissue the certificate with this hostname in its subject alternative names.",
+                format!(
+                    "{} for {}",
+                    leaf_subject(leaf),
+                    chain.trust.name.as_deref().unwrap_or("?")
+                ),
+            ),
+            T::Expired | T::NotYetValid => {
+                if !out.iter().any(|f| f.control == "tls.cert.expired") {
+                    out.push(finding(
+                        "tls.cert.expired",
+                        Severity::High,
+                        FixNow,
+                        Selected,
+                        "A certificate in the chain is outside its validity period",
+                        vec![item],
+                        "Renew the certificate, and replace any expired intermediate.",
+                    ));
+                }
+            }
+            T::BadSignature | T::WrongPurpose | T::Invalid => add(
+                out,
+                "tls.cert.invalid",
+                "Certificate chain is not valid",
+                "Reissue the certificate for TLS server use and send a complete, correctly ordered chain.",
+                item,
+            ),
+            T::Trusted | T::UnsupportedAlgorithm | T::NotChecked => {}
+        }
+    }
 }
 
 /// `confirmed` holds full key exchange results from `confirm_ssh`; pass an
@@ -555,8 +681,139 @@ mod tests {
             suites: Vec::new(),
             groups: Vec::new(),
             certificates: Vec::new(),
+            family: None,
+            no_route: false,
+            chains: Vec::new(),
             errors: vec!["versions: timed out".into()],
         };
         assert!(tls_findings(&r).is_empty());
+    }
+
+    #[test]
+    fn legs_merge_and_name_where_an_item_was_seen() {
+        use crate::scan::IpFamily;
+        use qshift_tls::{VersionResult, VersionSupport};
+        let leg = |family, versions: &[TlsVersion]| TlsReport {
+            host: "www.example.com".into(),
+            port: 443,
+            starttls: None,
+            server_name: Some("www.example.com".into()),
+            addr: None,
+            family: Some(family),
+            no_route: false,
+            versions: versions
+                .iter()
+                .map(|&version| VersionResult {
+                    version,
+                    support: VersionSupport::Supported,
+                    addr: None,
+                })
+                .collect(),
+            suites: Vec::new(),
+            groups: Vec::new(),
+            certificates: Vec::new(),
+            chains: Vec::new(),
+            errors: Vec::new(),
+        };
+        let v4 = leg(IpFamily::Ipv4, &[TlsVersion::Tls13, TlsVersion::Tls11]);
+        let v6 = leg(
+            IpFamily::Ipv6,
+            &[TlsVersion::Tls13, TlsVersion::Tls11, TlsVersion::Tls10],
+        );
+        let f = legs_findings(&[v4.clone(), v6]);
+        let old = f
+            .iter()
+            .find(|f| f.control == "tls.version.deprecated")
+            .unwrap_or_else(|| panic!("no deprecated-version finding: {f:?}"));
+        assert!(old.items.contains(&"TLS 1.1".to_owned()), "{:?}", old.items);
+        assert!(
+            old.items.contains(&"TLS 1.0 (IPv6 only)".to_owned()),
+            "{:?}",
+            old.items
+        );
+        assert_eq!(f.iter().filter(|x| x.control == "tls.kex.no-pq").count(), 1);
+
+        // One reachable leg reads exactly like a single scan.
+        let mut down = leg(IpFamily::Ipv6, &[]);
+        down.errors.push("connection refused".into());
+        assert_eq!(legs_findings(&[v4.clone(), down]), tls_findings(&v4));
+        assert!(legs_findings(&[]).is_empty());
+    }
+
+    #[test]
+    fn trust_outcomes_become_findings() {
+        use crate::scan::ChainEvidence;
+        use qshift_tls::enumerate::{VersionResult, VersionSupport};
+        use qshift_tls::{TrustOutcome, TrustResult};
+        let chain = |leaf: &str, outcome| ChainEvidence {
+            certificates: vec![leaf.to_owned(), "ca".to_owned()],
+            trust: TrustResult {
+                store: "test store",
+                outcome,
+                name: Some("mail.example.com".into()),
+                detail: None,
+            },
+        };
+        let report = |chains: Vec<ChainEvidence>, starttls, port| TlsReport {
+            host: "mail.example.com".into(),
+            port,
+            starttls,
+            server_name: Some("mail.example.com".into()),
+            addr: None,
+            family: None,
+            no_route: false,
+            versions: vec![VersionResult {
+                version: TlsVersion::Tls13,
+                support: VersionSupport::Supported,
+                addr: None,
+            }],
+            suites: Vec::new(),
+            groups: Vec::new(),
+            certificates: Vec::new(),
+            chains,
+            errors: Vec::new(),
+        };
+        let controls = |r: &TlsReport| {
+            tls_findings(r)
+                .into_iter()
+                .filter(|f| f.control.starts_with("tls.cert."))
+                .map(|f| (f.control, f.severity, f.items.len()))
+                .collect::<Vec<_>>()
+        };
+
+        let r = report(
+            vec![
+                chain("rsa", TrustOutcome::UnknownIssuer),
+                chain("ecdsa", TrustOutcome::UnknownIssuer),
+                chain("other", TrustOutcome::NameMismatch),
+            ],
+            None,
+            443,
+        );
+        assert_eq!(
+            controls(&r),
+            vec![
+                ("tls.cert.untrusted", Severity::Medium, 2),
+                ("tls.cert.name-mismatch", Severity::Medium, 1)
+            ]
+        );
+        let smtp = report(
+            vec![chain("a", TrustOutcome::UnknownIssuer)],
+            Some(qshift_tls::Starttls::Smtp),
+            25,
+        );
+        assert_eq!(controls(&smtp), vec![("tls.cert.untrusted", Severity::Low, 1)]);
+        for quiet in [
+            TrustOutcome::Trusted,
+            TrustOutcome::UnsupportedAlgorithm,
+            TrustOutcome::NotChecked,
+        ] {
+            assert!(
+                controls(&report(vec![chain("a", quiet)], None, 443)).is_empty(),
+                "{quiet:?}"
+            );
+        }
+        let expired = report(vec![chain("a", TrustOutcome::Expired)], None, 443);
+        assert_eq!(controls(&expired), vec![("tls.cert.expired", Severity::High, 1)]);
     }
 }

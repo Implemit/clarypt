@@ -91,6 +91,51 @@ pub async fn resolve(policy: &Policy, host: &str, port: u16) -> Result<Vec<Socke
     Ok(addrs)
 }
 
+/// Every A and AAAA address of `host`, asked of DNS directly. The system resolver
+/// leaves out AAAA records on a machine with no global IPv6 address, which would hide
+/// a host's IPv6 leg from the scan report. Falls back to [`resolve`] when DNS gives
+/// nothing, so names only in the hosts file still work.
+pub async fn resolve_all(policy: &Policy, host: &str, port: u16) -> Result<Vec<SocketAddr>, EgressError> {
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    if bare.parse::<std::net::IpAddr>().is_err()
+        && let Some(addrs) = lookup_both(bare, port).await
+    {
+        for a in &addrs {
+            policy.check(a.ip())?;
+        }
+        return Ok(addrs);
+    }
+    resolve(policy, host, port).await
+}
+
+async fn lookup_both(name: &str, port: u16) -> Option<Vec<SocketAddr>> {
+    use hickory_resolver::TokioResolver;
+    use hickory_resolver::config::LookupIpStrategy;
+    let mut builder = TokioResolver::builder_tokio().ok()?;
+    builder.options_mut().ip_strategy = LookupIpStrategy::Ipv4AndIpv6;
+    let resolver = builder.build().ok()?;
+    // A trailing dot makes the name absolute, so no search domain is appended.
+    let fqdn = format!("{}.", name.trim_end_matches('.'));
+    let found = resolver.lookup_ip(fqdn.as_str()).await.ok()?;
+    let mut addrs: Vec<SocketAddr> = found.iter().map(|ip| SocketAddr::new(ip, port)).collect();
+    addrs.dedup();
+    (!addrs.is_empty()).then_some(addrs)
+}
+
+/// Whether this machine has a route to `ip`. Asks the operating system for a route
+/// by connecting a UDP socket, which sends no packet. A scanner with no IPv6 route
+/// reports IPv6 legs as not assessed rather than as unreachable hosts.
+pub fn has_route(ip: std::net::IpAddr) -> bool {
+    let local: SocketAddr = if ip.is_ipv4() {
+        SocketAddr::from(([0, 0, 0, 0], 0))
+    } else {
+        SocketAddr::from(([0u16; 8], 0))
+    };
+    std::net::UdpSocket::bind(local)
+        .and_then(|s| s.connect(SocketAddr::new(ip, 9)))
+        .is_ok()
+}
+
 /// Open a TCP connection to `host:port`, pinned to a checked address.
 /// Returns the stream and the address actually used, for the evidence record.
 pub async fn connect_tcp(
