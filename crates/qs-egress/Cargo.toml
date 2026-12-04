@@ -14,7 +14,7 @@ readme.workspace = true
 workspace = true
 
 [dependencies]
-hickory-resolver = "0.26.4"
+hickory-resolver = { version = "0.26.4", features = ["dnssec-aws-lc-rs"] }
 ipnet = "2.12.3"
 reqwest = { version = "0.13.5", default-features = false, features = ["http2", "rustls"] }
 thiserror = "2.0.21"

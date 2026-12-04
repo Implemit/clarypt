@@ -64,6 +64,9 @@ pub struct ChainEvidence {
     /// SHA-256 of each certificate, leaf first, in the order sent.
     pub certificates: Vec<String>,
     pub trust: TrustResult,
+    /// The certificates as sent, for checks such as DANE.
+    #[serde(skip)]
+    pub der: Vec<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -310,6 +313,7 @@ pub async fn scan_tls(policy: &Policy, host: &str, opts: &TlsOptions) -> TlsRepo
             report.chains.push(ChainEvidence {
                 certificates: hashes,
                 trust: qshift_tls::trust::validate(&chain, &name, now),
+                der: chain.clone(),
             });
         }
         for (position, der) in chain.iter().enumerate() {

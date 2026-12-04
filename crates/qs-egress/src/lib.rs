@@ -241,6 +241,12 @@ impl HttpClient {
         url: &str,
         headers: &[(&'static str, &str)],
     ) -> Result<(reqwest::StatusCode, Vec<u8>), EgressError> {
+        let r = self.fetch(url, headers).await?;
+        Ok((r.status, r.body))
+    }
+
+    /// GET with the status, the media type and at most `policy.max_body_bytes` of the body.
+    pub async fn fetch(&self, url: &str, headers: &[(&'static str, &str)]) -> Result<Response, EgressError> {
         let url = Url::parse(url).map_err(|_| EgressError::NoHost)?;
         check_url(&self.policy, &url)?;
         let mut req = self.inner.get(url);
@@ -249,6 +255,11 @@ impl HttpClient {
         }
         let mut resp = req.send().await?;
         let status = resp.status();
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
         let cap = self.policy.max_body_bytes;
         let mut body = Vec::new();
         while let Some(chunk) = resp.chunk().await? {
@@ -257,8 +268,21 @@ impl HttpClient {
             }
             body.extend_from_slice(&chunk);
         }
-        Ok((status, body))
+        Ok(Response {
+            status,
+            content_type,
+            body,
+        })
     }
+}
+
+/// An HTTP response read in full.
+#[derive(Debug, Clone)]
+pub struct Response {
+    pub status: reqwest::StatusCode,
+    /// The `Content-Type` header as sent.
+    pub content_type: Option<String>,
+    pub body: Vec<u8>,
 }
 
 #[cfg(test)]

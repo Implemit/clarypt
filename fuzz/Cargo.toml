@@ -68,3 +68,10 @@ path = "fuzz_targets/starttls_reply.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "mail_policy"
+path = "fuzz_targets/mail_policy.rs"
+test = false
+doc = false
+bench = false

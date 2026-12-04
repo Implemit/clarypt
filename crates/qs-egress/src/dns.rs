@@ -2,11 +2,17 @@
 //!
 //! Queries go only to the configured resolver. Addresses found here are not
 //! connected to; anything that connects resolves again through the policy checks.
+//!
+//! A validating resolver ([`Dns::validating`]) checks DNSSEC itself from the root
+//! trust anchor and reports, per answer, whether the chain of signatures holds.
+//! A resolver that strips DNSSEC data cannot prove anything, so callers check
+//! [`Dns::validates`] before treating "insecure" as a fact about the zone.
 
 use std::net::IpAddr;
 
 use hickory_resolver::TokioResolver;
 use hickory_resolver::config::LookupIpStrategy;
+use hickory_resolver::proto::dnssec::Proof;
 use hickory_resolver::proto::rr::{RData, RecordType};
 
 #[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
@@ -35,8 +41,54 @@ pub struct Srv {
     pub target: String,
 }
 
+/// What DNSSEC validation showed for an answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Dnssec {
+    /// Signatures could not be checked (no validation, or data missing).
+    Indeterminate,
+    /// The zone should be signed but the signatures do not verify.
+    Bogus,
+    /// Proven unsigned: there is no chain of trust to this name.
+    Insecure,
+    /// A chain of signatures from the root trust anchor holds.
+    Secure,
+}
+
+impl Dnssec {
+    fn of(p: Proof) -> Self {
+        match p {
+            Proof::Secure => Self::Secure,
+            Proof::Insecure => Self::Insecure,
+            Proof::Bogus => Self::Bogus,
+            Proof::Indeterminate => Self::Indeterminate,
+        }
+    }
+}
+
+/// Records with the weakest DNSSEC result among them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Checked<T> {
+    pub records: Vec<T>,
+    pub dnssec: Dnssec,
+}
+
+/// One TLSA record (RFC 6698).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tlsa {
+    /// 0 PKIX-TA, 1 PKIX-EE, 2 DANE-TA, 3 DANE-EE.
+    pub usage: u8,
+    /// 0 full certificate, 1 SubjectPublicKeyInfo.
+    pub selector: u8,
+    /// 0 exact, 1 SHA-256, 2 SHA-512.
+    pub matching: u8,
+    pub data: Vec<u8>,
+}
+
 #[derive(Debug, Clone)]
-pub struct Dns(TokioResolver);
+pub struct Dns {
+    resolver: TokioResolver,
+    validating: bool,
+}
 
 /// A trailing dot makes the name absolute, so no search domain is appended.
 fn absolute(name: &str) -> String {
@@ -49,32 +101,85 @@ fn bare(name: &impl std::fmt::Display) -> String {
 
 impl Dns {
     pub fn system() -> Result<Self, DnsError> {
+        Self::build(false)
+    }
+
+    /// A resolver that validates DNSSEC from the root trust anchor. Answers that
+    /// fail validation come back as [`DnsError::Failed`].
+    pub fn validating() -> Result<Self, DnsError> {
+        Self::build(true)
+    }
+
+    fn build(validate: bool) -> Result<Self, DnsError> {
         let mut builder = TokioResolver::builder_tokio().map_err(|e| DnsError::Failed(e.to_string()))?;
         builder.options_mut().ip_strategy = LookupIpStrategy::Ipv4AndIpv6;
+        builder.options_mut().validate = validate;
         let resolver = builder.build().map_err(|e| DnsError::Failed(e.to_string()))?;
-        Ok(Self(resolver))
+        Ok(Self {
+            resolver,
+            validating: validate,
+        })
+    }
+
+    /// Whether this resolver can prove anything: the root zone must validate as
+    /// secure. A resolver that strips signatures fails this check.
+    pub async fn validates(&self) -> bool {
+        self.validating
+            && self
+                .checked(".", RecordType::SOA)
+                .await
+                .is_ok_and(|c| c.dnssec == Dnssec::Secure && !c.records.is_empty())
+    }
+
+    async fn checked(&self, name: &str, kind: RecordType) -> Result<Checked<RData>, DnsError> {
+        let lookup = self
+            .resolver
+            .lookup(absolute(name).as_str(), kind)
+            .await
+            .map_err(|e| {
+                if e.is_no_records_found() || e.is_nx_domain() {
+                    DnsError::NotFound
+                } else {
+                    DnsError::Failed(e.to_string())
+                }
+            })?;
+        let answers: Vec<_> = lookup
+            .answers()
+            .iter()
+            .filter(|r| r.record_type() == kind)
+            .collect();
+        let dnssec = if self.validating {
+            answers
+                .iter()
+                .map(|r| Dnssec::of(r.proof))
+                .min()
+                .unwrap_or(Dnssec::Indeterminate)
+        } else {
+            Dnssec::Indeterminate
+        };
+        Ok(Checked {
+            records: answers.into_iter().map(|r| r.data.clone()).collect(),
+            dnssec,
+        })
     }
 
     async fn records(&self, name: &str, kind: RecordType) -> Result<Vec<RData>, DnsError> {
-        let lookup = self.0.lookup(absolute(name).as_str(), kind).await.map_err(|e| {
-            if e.is_no_records_found() || e.is_nx_domain() {
-                DnsError::NotFound
-            } else {
-                DnsError::Failed(e.to_string())
-            }
-        })?;
-        Ok(lookup.answers().iter().map(|r| r.data.clone()).collect())
+        Ok(self.checked(name, kind).await?.records)
     }
 
     /// A and AAAA addresses.
     pub async fn ips(&self, name: &str) -> Result<Vec<IpAddr>, DnsError> {
-        let found = self.0.lookup_ip(absolute(name).as_str()).await.map_err(|e| {
-            if e.is_no_records_found() || e.is_nx_domain() {
-                DnsError::NotFound
-            } else {
-                DnsError::Failed(e.to_string())
-            }
-        })?;
+        let found = self
+            .resolver
+            .lookup_ip(absolute(name).as_str())
+            .await
+            .map_err(|e| {
+                if e.is_no_records_found() || e.is_nx_domain() {
+                    DnsError::NotFound
+                } else {
+                    DnsError::Failed(e.to_string())
+                }
+            })?;
         let mut ips: Vec<IpAddr> = found.iter().collect();
         ips.sort();
         ips.dedup();
@@ -84,11 +189,46 @@ impl Dns {
         Ok(ips)
     }
 
+    /// Addresses of both families with the weakest DNSSEC result of the two.
+    /// A family with no records does not count against the other.
+    pub async fn ips_checked(&self, name: &str) -> Result<Checked<IpAddr>, DnsError> {
+        let mut records = Vec::new();
+        let mut dnssec: Option<Dnssec> = None;
+        for kind in [RecordType::A, RecordType::AAAA] {
+            match self.checked(name, kind).await {
+                Ok(c) => {
+                    dnssec = Some(dnssec.map_or(c.dnssec, |d| d.min(c.dnssec)));
+                    records.extend(c.records.into_iter().filter_map(|d| match d {
+                        RData::A(a) => Some(IpAddr::V4(a.0)),
+                        RData::AAAA(a) => Some(IpAddr::V6(a.0)),
+                        _ => None,
+                    }));
+                }
+                Err(DnsError::NotFound) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        if records.is_empty() {
+            return Err(DnsError::NotFound);
+        }
+        records.sort();
+        records.dedup();
+        Ok(Checked {
+            records,
+            dnssec: dnssec.unwrap_or(Dnssec::Indeterminate),
+        })
+    }
+
     /// MX records, most preferred first.
     pub async fn mx(&self, name: &str) -> Result<Vec<Mx>, DnsError> {
-        let mut out: Vec<Mx> = self
-            .records(name, RecordType::MX)
-            .await?
+        Ok(self.mx_checked(name).await?.records)
+    }
+
+    /// As [`Dns::mx`], with the DNSSEC result.
+    pub async fn mx_checked(&self, name: &str) -> Result<Checked<Mx>, DnsError> {
+        let found = self.checked(name, RecordType::MX).await?;
+        let mut out: Vec<Mx> = found
+            .records
             .into_iter()
             .filter_map(|d| match d {
                 RData::MX(mx) => Some(Mx {
@@ -100,7 +240,53 @@ impl Dns {
             .collect();
         out.sort_by(|a, b| (a.preference, &a.exchange).cmp(&(b.preference, &b.exchange)));
         out.dedup();
-        Ok(out)
+        Ok(Checked {
+            records: out,
+            dnssec: found.dnssec,
+        })
+    }
+
+    /// TXT records, each with its character-strings joined (RFC 7208 §3.3).
+    /// Bytes that are not UTF-8 are replaced.
+    pub async fn txt(&self, name: &str) -> Result<Checked<String>, DnsError> {
+        let found = self.checked(name, RecordType::TXT).await?;
+        Ok(Checked {
+            records: found
+                .records
+                .into_iter()
+                .filter_map(|d| match d {
+                    RData::TXT(t) => Some(
+                        t.txt_data
+                            .iter()
+                            .map(|part| String::from_utf8_lossy(part))
+                            .collect::<String>(),
+                    ),
+                    _ => None,
+                })
+                .collect(),
+            dnssec: found.dnssec,
+        })
+    }
+
+    /// TLSA records at `name`, e.g. `_25._tcp.mx.example.com`.
+    pub async fn tlsa(&self, name: &str) -> Result<Checked<Tlsa>, DnsError> {
+        let found = self.checked(name, RecordType::TLSA).await?;
+        Ok(Checked {
+            records: found
+                .records
+                .into_iter()
+                .filter_map(|d| match d {
+                    RData::TLSA(t) => Some(Tlsa {
+                        usage: t.cert_usage.into(),
+                        selector: t.selector.into(),
+                        matching: t.matching.into(),
+                        data: t.cert_data,
+                    }),
+                    _ => None,
+                })
+                .collect(),
+            dnssec: found.dnssec,
+        })
     }
 
     /// SRV records, lowest priority first.

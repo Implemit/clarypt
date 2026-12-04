@@ -75,6 +75,27 @@ pub fn validate(chain: &[Vec<u8>], name: &str, now: u64) -> TrustResult {
     check(mozilla(), MOZILLA_STORE, chain, name, now)
 }
 
+/// The store named when a chain is checked against a DANE-TA certificate.
+pub const DANE_TA_STORE: &str = "DANE-TA certificate from DNS";
+
+/// Check `chain` for `name` at `now` against `anchor` (DER) alone, as DANE-TA does.
+pub fn validate_with_anchor(chain: &[Vec<u8>], anchor: &[u8], name: &str, now: u64) -> TrustResult {
+    let mut roots = RootCertStore::empty();
+    let verifier = roots
+        .add(CertificateDer::from(anchor.to_vec()))
+        .ok()
+        .and_then(|()| verifier(roots).ok());
+    match verifier {
+        Some(v) => check(&v, DANE_TA_STORE, chain, name, now),
+        None => TrustResult {
+            store: DANE_TA_STORE,
+            outcome: TrustOutcome::Invalid,
+            name: Some(name.to_owned()),
+            detail: Some("the matched certificate cannot be used as a trust anchor".to_owned()),
+        },
+    }
+}
+
 fn check(
     verifier: &WebPkiServerVerifier,
     store: &'static str,

@@ -31,6 +31,26 @@ enum Command {
     Scan(ScanArgs),
     /// List a domain's TLS endpoints from DNS and Certificate Transparency. Nothing is scanned.
     Discover(DiscoverArgs),
+    /// Check a domain's inbound mail transport policy: MTA-STS, TLS-RPT and DANE.
+    Mail(MailArgs),
+}
+
+#[derive(clap::Args, Debug)]
+struct MailArgs {
+    /// Domain name, e.g. example.com
+    domain: String,
+    /// Also scan each MX host's TLS on port 25 and match its certificates to DANE records.
+    #[arg(long)]
+    scan: bool,
+    /// Print the result as JSON.
+    #[arg(long)]
+    json: bool,
+    /// Exit with code 1 when a fix-now finding is at or above this level.
+    #[arg(long, value_enum, value_name = "LEVEL")]
+    fail_on: Option<Level>,
+    /// Pause between connections, in milliseconds.
+    #[arg(long, default_value_t = 50)]
+    pause_ms: u64,
 }
 
 #[derive(clap::Args, Debug)]
@@ -139,7 +159,221 @@ fn main() -> ExitCode {
     match cli.command {
         Command::Scan(args) => rt.block_on(scan(args)),
         Command::Discover(args) => rt.block_on(discover(args)),
+        Command::Mail(args) => rt.block_on(mail(args)),
     }
+}
+
+#[derive(Serialize)]
+struct MailOutput<'a> {
+    posture: &'a qshift_net::mail::MailPosture,
+    /// TLS on port 25, per MX host, when scanned.
+    tls: &'a [TlsReport],
+    findings: &'a [Finding],
+}
+
+async fn mail(args: MailArgs) -> ExitCode {
+    let mut p = match qshift_net::mail::mail_posture(&args.domain).await {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(2);
+        }
+    };
+    let mut findings = qshift_net::mail_findings(&p);
+    let mut tls = Vec::new();
+    if args.scan {
+        let policy = Policy::internet();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        // One host at a time: MX hosts often share an operator that limits
+        // connections per client, and parallel scans then lose coverage.
+        let mut per_host = Vec::new();
+        for host in p.mx.iter().map(|h| h.host.clone()).collect::<Vec<_>>() {
+            let mut opts = TlsOptions::new(25);
+            opts.starttls = Some(Starttls::Smtp);
+            opts.pause = Duration::from_millis(args.pause_ms);
+            let legs = scan_tls_legs(&policy, &host, &opts).await;
+            qshift_net::mail::check_dane(&mut p, &host, &legs, now);
+            per_host.push((host, legs_findings(&legs)));
+            tls.extend(legs);
+        }
+        // DANE results changed, so the mail findings are recomputed.
+        findings = qshift_net::mail_findings(&p);
+        findings.extend(merge_hosts(per_host));
+    }
+    sort(&mut findings);
+    let assessed = p.null_mx || !p.mx.is_empty();
+
+    if args.json {
+        let out = MailOutput {
+            posture: &p,
+            tls: &tls,
+            findings: &findings,
+        };
+        match serde_json::to_string_pretty(&out) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("Could not write JSON: {e}");
+                return ExitCode::from(2);
+            }
+        }
+    } else {
+        print_mail(&p);
+        for r in &tls {
+            print_tls(r);
+        }
+        if assessed {
+            print_findings(&findings);
+        } else {
+            println!("Nothing was assessed, so there are no results.");
+        }
+    }
+    if !assessed {
+        return ExitCode::from(2);
+    }
+    if let Some(level) = args.fail_on {
+        let min = Severity::from(level);
+        if findings
+            .iter()
+            .any(|f| f.class == FindingClass::FixNow && f.severity >= min)
+        {
+            return ExitCode::from(1);
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+/// Seconds as whole days, hours or seconds.
+fn duration(secs: u64) -> String {
+    let (n, unit) = if secs >= 86_400 && secs.is_multiple_of(86_400) {
+        (secs / 86_400, "day")
+    } else if secs >= 3_600 && secs.is_multiple_of(3_600) {
+        (secs / 3_600, "hour")
+    } else {
+        (secs, "second")
+    };
+    format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
+}
+
+/// One finding per control across MX hosts, each item naming its host.
+fn merge_hosts(per_host: Vec<(String, Vec<Finding>)>) -> Vec<Finding> {
+    let mut out: Vec<Finding> = Vec::new();
+    for (host, fs) in per_host {
+        for mut f in fs {
+            f.items = f.items.iter().map(|i| format!("{i} on {host}")).collect();
+            match out.iter_mut().find(|o| o.control == f.control) {
+                Some(o) => {
+                    o.severity = o.severity.max(f.severity);
+                    o.items.extend(f.items);
+                }
+                None => out.push(f),
+            }
+        }
+    }
+    out
+}
+
+fn print_mail(p: &qshift_net::mail::MailPosture) {
+    use qshift_net::mail::{DaneState, DnssecState, PolicyState, StsMode};
+    println!("{}: {}", p.domain, p.scope.to_ascii_lowercase());
+    if p.null_mx {
+        println!("The domain accepts no mail (null MX).");
+        return;
+    }
+    let dnssec = match p.mx_dnssec {
+        _ if !p.dnssec_validated => "Not checked: this resolver does not return DNSSEC data",
+        DnssecState::Secure => "MX records validate",
+        DnssecState::Insecure => "Not signed",
+        DnssecState::Bogus => "Signatures fail to verify",
+        DnssecState::NotChecked => "Not checked",
+    };
+    println!("  {:<10}{dnssec}", "DNSSEC");
+    let sts = &p.mta_sts;
+    let sts_line = match (sts.state, &sts.policy) {
+        (PolicyState::Valid, Some(policy)) => {
+            let mode = match policy.mode {
+                StsMode::Enforce => "Enforce",
+                StsMode::Testing => "Testing",
+                StsMode::None => "None",
+            };
+            format!(
+                "{mode}, cached for {}, mx {}",
+                duration(policy.max_age),
+                policy.mx.join(", ")
+            )
+        }
+        (PolicyState::Invalid, _) => "Published but unusable".to_owned(),
+        (PolicyState::NotChecked, _) => "Not checked".to_owned(),
+        _ => "None".to_owned(),
+    };
+    println!("  {:<10}{sts_line}", "MTA-STS");
+    for problem in &sts.problems {
+        println!("  {:<10}{problem}", "");
+    }
+    let rpt = match p.tls_rpt.state {
+        PolicyState::Valid => p.tls_rpt.rua.join(", "),
+        PolicyState::Invalid => "Published but unusable".to_owned(),
+        PolicyState::NotChecked => "Not checked".to_owned(),
+        PolicyState::Absent => "None".to_owned(),
+    };
+    println!("  {:<10}{rpt}", "TLS-RPT");
+    for problem in &p.tls_rpt.problems {
+        println!("  {:<10}{problem}", "");
+    }
+    if !p.mx.is_empty() {
+        let width = p.mx.iter().map(|h| h.host.len()).max().unwrap_or(4).max(7);
+        println!();
+        println!("  {:<width$}  {:>4}  {:<9}  DANE", "MX host", "Pref", "MTA-STS");
+        for h in &p.mx {
+            let covered = match h.sts_covered {
+                Some(true) => "Listed",
+                Some(false) => "Not listed",
+                None => "-",
+            };
+            let mut kinds: Vec<String> = h
+                .tlsa
+                .iter()
+                .map(|r| format!("{} {} {}", r.usage, r.selector, r.matching))
+                .collect();
+            kinds.sort();
+            kinds.dedup();
+            let records = match h.tlsa.len() {
+                0 => String::new(),
+                1 => format!(" ({})", kinds.join(", ")),
+                n => format!(" ({n} records: {})", kinds.join(", ")),
+            };
+            let dane = match &h.dane {
+                DaneState::None => "None".to_owned(),
+                DaneState::Published if h.dane_checks.is_empty() => format!("Published{records}"),
+                DaneState::Published
+                    if h.dane_checks
+                        .iter()
+                        .all(|c| *c == qshift_tls::DaneMatch::NotChecked) =>
+                {
+                    format!("Published{records}, no certificate captured to match")
+                }
+                DaneState::Published if h.dane_checks.iter().all(qshift_tls::DaneMatch::matched) => {
+                    format!("Matches the certificate{records}")
+                }
+                DaneState::Published => format!("Does not match the certificate{records}"),
+                DaneState::NotValidated(why) => format!("Ignored by senders: {why}"),
+                DaneState::Unusable => format!("PKIX usages only{records}"),
+                DaneState::LookupFailed(e) => format!("Lookup failed: {e}"),
+                DaneState::NotChecked => "Not checked".to_owned(),
+            };
+            let pref = if h.implicit {
+                "A".to_owned()
+            } else {
+                h.preference.to_string()
+            };
+            println!("  {:<width$}  {pref:>4}  {covered:<9}  {dane}", h.host);
+        }
+    }
+    for e in &p.errors {
+        println!("{e}");
+    }
+    println!();
 }
 
 async fn discover(args: DiscoverArgs) -> ExitCode {

@@ -13,6 +13,7 @@ pub mod codec;
 pub mod confirm;
 #[cfg(feature = "openssl")]
 pub mod confirm_openssl;
+pub mod dane;
 pub mod enumerate;
 pub mod probe;
 pub mod server_response;
@@ -26,6 +27,7 @@ pub use client_hello::{BuildError, ClientHelloSpec};
 pub use confirm::{ConfirmError, Confirmation, confirm_group, confirmable};
 #[cfg(feature = "openssl")]
 pub use confirm_openssl::{confirm_group_openssl, confirmable_openssl};
+pub use dane::DaneMatch;
 pub use enumerate::{
     AcceptedSuite, Answer, GroupOutcome, GroupResult, Preference, Refusal, SuiteScan, Target, VersionResult,
     VersionSupport, enumerate_suites, probe_groups, probe_versions,

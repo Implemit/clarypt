@@ -11,6 +11,7 @@ use qshift_core::{CipherSuite, EvidenceState, FindingClass, Kex, QuantumStatus, 
 use qshift_tls::KeyExchangeParams;
 use serde::Serialize;
 
+use crate::mail::{DaneState, MailPosture, PolicyState, StsMode};
 use crate::scan::TlsReport;
 use crate::ssh::SshServer;
 use crate::ssh_confirm::KexEvidence;
@@ -242,7 +243,7 @@ pub fn tls_findings(r: &TlsReport) -> Vec<Finding> {
             },
             FixNow,
             Selected,
-            format!("{} broken cipher suites allowed", broken.len()),
+            "Broken cipher suites allowed",
             broken,
             "Remove NULL, anonymous, export, RC4, DES, 3DES and IDEA suites.",
         ));
@@ -253,7 +254,7 @@ pub fn tls_findings(r: &TlsReport) -> Vec<Finding> {
             Severity::Medium,
             FixNow,
             Selected,
-            format!("{} suites without forward secrecy", no_fs.len()),
+            "Cipher suites without forward secrecy",
             no_fs,
             "Remove TLS_RSA_* and static DH suites. Keep ECDHE suites.",
         ));
@@ -562,6 +563,171 @@ pub fn sort(findings: &mut [Finding]) {
     findings.sort_by(|a, b| b.severity.cmp(&a.severity).then(a.control.cmp(b.control)));
 }
 
+/// Findings for a domain's public inbound mail posture.
+pub fn mail_findings(p: &MailPosture) -> Vec<Finding> {
+    let mut out = Vec::new();
+    if p.null_mx || p.mx.is_empty() {
+        return out;
+    }
+    let sts = &p.mta_sts;
+    let enforce =
+        sts.state == PolicyState::Valid && sts.policy.as_ref().is_some_and(|x| x.mode == StsMode::Enforce);
+
+    if sts.state == PolicyState::Invalid {
+        out.push(finding(
+            "mail.mta-sts.invalid",
+            Severity::Medium,
+            FixNow,
+            Offered,
+            "MTA-STS policy is published but senders cannot use it",
+            sts.problems.clone(),
+            "Fix the policy at https://mta-sts.<domain>/.well-known/mta-sts.txt and keep exactly one _mta-sts TXT record.",
+        ));
+    }
+    let uncovered: Vec<String> =
+        p.mx.iter()
+            .filter(|h| h.sts_covered == Some(false))
+            .map(|h| h.host.clone())
+            .collect();
+    if !uncovered.is_empty() {
+        out.push(finding(
+            "mail.mta-sts.mx-not-covered",
+            if enforce { Severity::High } else { Severity::Medium },
+            FixNow,
+            Offered,
+            if enforce {
+                "MX hosts missing from the MTA-STS policy: senders will not deliver to them"
+            } else {
+                "MX hosts missing from the MTA-STS policy"
+            },
+            uncovered,
+            "Add an mx line for each MX host to the MTA-STS policy, then change the id in the _mta-sts TXT record.",
+        ));
+    }
+
+    let dane_unknown =
+        p.mx.iter()
+            .any(|h| matches!(h.dane, DaneState::NotChecked | DaneState::LookupFailed(_)));
+    let dane_everywhere = p.mx.iter().all(|h| h.dane == DaneState::Published);
+    if !enforce && !dane_everywhere && !dane_unknown {
+        let mut items = vec![match (&sts.state, sts.policy.as_ref().map(|x| x.mode)) {
+            (PolicyState::Valid, Some(StsMode::Testing)) => "MTA-STS: testing mode".to_owned(),
+            (PolicyState::Valid, Some(StsMode::None)) => "MTA-STS: mode none".to_owned(),
+            (PolicyState::Invalid, _) => "MTA-STS: invalid".to_owned(),
+            _ => "MTA-STS: none".to_owned(),
+        }];
+        for h in p.mx.iter().filter(|h| h.dane != DaneState::Published) {
+            items.push(format!("DANE: none on {}", h.host));
+        }
+        out.push(finding(
+            "mail.tls.not-enforced",
+            Severity::Medium,
+            FixNow,
+            Offered,
+            "Senders can fall back to plaintext when delivering mail to this domain",
+            items,
+            "Publish an MTA-STS policy in enforce mode, or sign the zone with DNSSEC and publish DANE TLSA records for every MX host.",
+        ));
+    }
+
+    let not_validated: Vec<String> =
+        p.mx.iter()
+            .filter_map(|h| match &h.dane {
+                DaneState::NotValidated(why) => Some(format!("{}: {why}", h.host)),
+                _ => None,
+            })
+            .collect();
+    if !not_validated.is_empty() {
+        out.push(finding(
+            "mail.dane.not-validated",
+            Severity::Medium,
+            FixNow,
+            Offered,
+            "TLSA records are published but DNSSEC does not validate them, so senders ignore them",
+            not_validated,
+            "Sign the zones of the domain and its MX hosts with DNSSEC and publish DS records at the parent, or remove the TLSA records.",
+        ));
+    }
+    let failed: Vec<String> =
+        p.mx.iter()
+            .filter_map(|h| match &h.dane {
+                DaneState::LookupFailed(e) => Some(format!("{}: {e}", h.host)),
+                _ => None,
+            })
+            .collect();
+    if !failed.is_empty() {
+        out.push(finding(
+            "mail.dane.lookup-failed",
+            Severity::Medium,
+            FixNow,
+            Offered,
+            "TLSA lookup failed: senders that use DANE hold mail for these hosts",
+            failed,
+            "Check the DNSSEC signatures of the MX host's zone, for example with dnsviz.net.",
+        ));
+    }
+    let unusable: Vec<String> =
+        p.mx.iter()
+            .filter(|h| h.dane == DaneState::Unusable)
+            .map(|h| h.host.clone())
+            .collect();
+    if !unusable.is_empty() {
+        out.push(finding(
+            "mail.dane.unusable",
+            Severity::Low,
+            FixNow,
+            Offered,
+            "TLSA records use only PKIX usages, which SMTP senders ignore",
+            unusable,
+            "Publish DANE-EE (3 1 1) or DANE-TA (2 1 1) records instead.",
+        ));
+    }
+    let mismatched: Vec<String> =
+        p.mx.iter()
+            .flat_map(|h| {
+                h.dane_checks
+                    .iter()
+                    .filter(|c| !c.matched() && **c != qshift_tls::DaneMatch::NotChecked)
+                    .map(move |c| {
+                        let why = match c {
+                            qshift_tls::DaneMatch::TrustAnchorChainFails(d) => {
+                                format!("chain does not verify to the DANE-TA certificate: {d}")
+                            }
+                            _ => "no TLSA record matches the certificate".to_owned(),
+                        };
+                        format!("{}: {why}", h.host)
+                    })
+            })
+            .collect();
+    if !mismatched.is_empty() {
+        out.push(finding(
+            "mail.dane.mismatch",
+            Severity::High,
+            FixNow,
+            Completed,
+            "Certificate does not match the TLSA records: senders that use DANE will not deliver",
+            mismatched,
+            "Publish TLSA records for the current certificate key before changing certificates, and keep the old record until the change is done.",
+        ));
+    }
+    if matches!(p.tls_rpt.state, PolicyState::Absent | PolicyState::Invalid) {
+        out.push(finding(
+            "mail.tls-rpt.missing",
+            Severity::Info,
+            FixNow,
+            Offered,
+            "No usable TLS reporting address",
+            if p.tls_rpt.problems.is_empty() {
+                vec![format!("No TXT record at _smtp._tls.{}", p.domain)]
+            } else {
+                p.tls_rpt.problems.clone()
+            },
+            "Publish a TXT record at _smtp._tls.<domain>, for example \"v=TLSRPTv1; rua=mailto:tls-reports@<domain>\".",
+        ));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -753,6 +919,7 @@ mod tests {
                 name: Some("mail.example.com".into()),
                 detail: None,
             },
+            der: Vec::new(),
         };
         let report = |chains: Vec<ChainEvidence>, starttls, port| TlsReport {
             host: "mail.example.com".into(),
@@ -815,5 +982,155 @@ mod tests {
         }
         let expired = report(vec![chain("a", TrustOutcome::Expired)], None, 443);
         assert_eq!(controls(&expired), vec![("tls.cert.expired", Severity::High, 1)]);
+    }
+
+    mod mail {
+        use super::super::mail_findings;
+        use crate::mail::*;
+        use qshift_core::Severity;
+
+        fn host(name: &str, dane: DaneState, covered: Option<bool>) -> MailHost {
+            MailHost {
+                host: name.into(),
+                preference: 10,
+                implicit: false,
+                address_dnssec: DnssecState::Secure,
+                sts_covered: covered,
+                dane,
+                tlsa: Vec::new(),
+                tlsa_records: Vec::new(),
+                dane_checks: Vec::new(),
+            }
+        }
+
+        fn posture(mode: Option<StsMode>, hosts: Vec<MailHost>, rpt: PolicyState) -> MailPosture {
+            MailPosture {
+                domain: "example.com".into(),
+                scope: SCOPE,
+                dnssec_validated: true,
+                null_mx: false,
+                mx_dnssec: DnssecState::Secure,
+                mx: hosts,
+                mta_sts: MtaSts {
+                    state: if mode.is_some() {
+                        PolicyState::Valid
+                    } else {
+                        PolicyState::Absent
+                    },
+                    id: mode.map(|_| "1".into()),
+                    policy: mode.map(|mode| StsPolicy {
+                        mode,
+                        mx: vec!["mx1.example.com".into()],
+                        max_age: 86_400,
+                    }),
+                    problems: Vec::new(),
+                },
+                tls_rpt: TlsRpt {
+                    state: rpt,
+                    rua: Vec::new(),
+                    problems: Vec::new(),
+                },
+                errors: Vec::new(),
+            }
+        }
+
+        fn controls(p: &MailPosture) -> Vec<(&'static str, Severity)> {
+            mail_findings(p).iter().map(|f| (f.control, f.severity)).collect()
+        }
+
+        #[test]
+        fn enforce_with_reports_is_clean() {
+            let p = posture(
+                Some(StsMode::Enforce),
+                vec![host("mx1.example.com", DaneState::None, Some(true))],
+                PolicyState::Valid,
+            );
+            assert!(controls(&p).is_empty());
+        }
+
+        #[test]
+        fn nothing_published() {
+            let p = posture(
+                None,
+                vec![host("mx1.example.com", DaneState::None, None)],
+                PolicyState::Absent,
+            );
+            assert_eq!(
+                controls(&p),
+                vec![
+                    ("mail.tls.not-enforced", Severity::Medium),
+                    ("mail.tls-rpt.missing", Severity::Info)
+                ]
+            );
+        }
+
+        #[test]
+        fn dane_on_every_host_is_enforcement() {
+            let p = posture(
+                Some(StsMode::Testing),
+                vec![host("mx1.example.com", DaneState::Published, Some(true))],
+                PolicyState::Valid,
+            );
+            assert!(controls(&p).is_empty());
+        }
+
+        #[test]
+        fn uncovered_mx_under_enforce_is_high() {
+            let p = posture(
+                Some(StsMode::Enforce),
+                vec![
+                    host("mx1.example.com", DaneState::None, Some(true)),
+                    host("mx2.example.com", DaneState::None, Some(false)),
+                ],
+                PolicyState::Valid,
+            );
+            let f = mail_findings(&p);
+            assert_eq!(
+                controls(&p),
+                vec![("mail.mta-sts.mx-not-covered", Severity::High)]
+            );
+            assert_eq!(f[0].items, vec!["mx2.example.com".to_owned()]);
+        }
+
+        #[test]
+        fn unknown_dane_is_not_reported_as_missing() {
+            let p = posture(
+                None,
+                vec![host("mx1.example.com", DaneState::NotChecked, None)],
+                PolicyState::Valid,
+            );
+            assert!(controls(&p).is_empty());
+        }
+
+        #[test]
+        fn dane_problems() {
+            let mut bad = host("mx1.example.com", DaneState::Published, None);
+            bad.dane_checks = vec![qshift_tls::DaneMatch::EndEntity, qshift_tls::DaneMatch::NoMatch];
+            let p = posture(
+                None,
+                vec![
+                    bad,
+                    host("mx2.example.com", DaneState::NotValidated("x".into()), None),
+                    host("mx3.example.com", DaneState::Unusable, None),
+                ],
+                PolicyState::Valid,
+            );
+            assert_eq!(
+                controls(&p),
+                vec![
+                    ("mail.tls.not-enforced", Severity::Medium),
+                    ("mail.dane.not-validated", Severity::Medium),
+                    ("mail.dane.unusable", Severity::Low),
+                    ("mail.dane.mismatch", Severity::High),
+                ]
+            );
+        }
+
+        #[test]
+        fn null_mx_has_no_findings() {
+            let mut p = posture(None, Vec::new(), PolicyState::Absent);
+            p.null_mx = true;
+            assert!(controls(&p).is_empty());
+        }
     }
 }

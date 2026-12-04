@@ -7,6 +7,8 @@ cryptography you should already have removed.
 qshift scan example.com
 qshift scan mail.example.com:587 --starttls smtp
 qshift scan example.com --ssh
+qshift discover example.com
+qshift mail example.com
 ```
 
 qshift connects to the server and tests what it really does. It does not trust what
@@ -19,6 +21,13 @@ the server says it supports.
 - **SSH:** key exchange, host keys, ciphers and MACs, and strict key exchange
   (Terrapin).
 - **CBOM:** `--cbom file.json` writes a CycloneDX 1.6 cryptographic bill of materials.
+- **Discover:** `qshift discover` lists a domain's TLS endpoints from DNS (A, MX, SRV)
+  and Certificate Transparency. It connects to nothing.
+- **Mail:** `qshift mail` checks how other mail servers must deliver to a domain:
+  MTA-STS (mode and which MX hosts it names), TLS-RPT, and DANE. DANE counts only
+  when DNSSEC validates the MX, address and TLSA records, checked from the root.
+  `--scan` also scans each MX host on port 25 and matches its certificates to the
+  TLSA records.
 
 ## Install
 
@@ -50,7 +59,7 @@ $ qshift scan 172.30.77.11 --allow-range 172.30.77.0/24
   Certificate   RSA-1024, signed sha1WithRSAEncryption, expires 2027-01-03
 
 7 findings
-  Critical  4 broken cipher suites allowed
+  Critical  Broken cipher suites allowed
             TLS_DH_anon_WITH_AES_128_CBC_SHA, TLS_DH_anon_WITH_AES_256_CBC_SHA, ...
             Fix: Remove NULL, anonymous, export, RC4, DES, 3DES and IDEA suites.
   High      Certificate uses a weak key: RSA-1024

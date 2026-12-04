@@ -8,11 +8,12 @@
 pub mod cbom;
 pub mod discover;
 pub mod findings;
+pub mod mail;
 pub mod scan;
 pub mod ssh;
 pub mod ssh_confirm;
 
-pub use findings::{Finding, legs_findings, ssh_findings, tls_findings};
+pub use findings::{Finding, legs_findings, mail_findings, ssh_findings, tls_findings};
 pub use scan::{
     CertEvidence, ChainEvidence, GroupEvidence, IpFamily, TlsOptions, TlsReport, scan_tls, scan_tls_legs,
 };
