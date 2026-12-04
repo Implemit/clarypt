@@ -8,6 +8,7 @@
 pub mod algorithm;
 pub mod evidence;
 pub mod finding;
+pub mod score;
 pub mod ssh;
 pub mod suite;
 pub mod tls;
@@ -18,5 +19,6 @@ pub use finding::{
     CoverageState, FindingClass, FindingStatus, ProbeRef, RetestDecision, RetestOutcome, Severity,
     decide_retest,
 };
+pub use score::{CategoryScore, Confidence, Grade, ScoreCategory, Scorecard, ScoredFinding, score};
 pub use suite::{Auth, Cipher, CipherSuite, Kex, Mac};
 pub use tls::{NamedGroup, TlsVersion};
