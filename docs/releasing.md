@@ -13,7 +13,14 @@
 3. The `release` workflow builds six archives, writes `SHA256SUMS`, signs it
    with Sigstore (keyless, GitHub OIDC), attests build provenance for every
    archive, adds a CycloneDX SBOM and publishes the GitHub release.
-4. Update the Homebrew formula:
+4. Publish the crates from the tag:
+
+   ```bash
+   git checkout v0.1.0
+   cargo publish --workspace --locked
+   ```
+
+5. Update the Homebrew formula:
 
    ```bash
    gh workflow run update-formula.yml --repo Implemit/homebrew-tap
@@ -58,5 +65,7 @@ gh attestation verify qshift-0.1.0-x86_64-unknown-linux-musl.tar.gz --repo Imple
 
 - winget manifest (a pull request to microsoft/winget-pkgs per release).
 - apt and rpm repositories.
-- crates.io, PyPI, npm and Docker Hub names are claimed before the first
-  public release.
+- Publish to crates.io from the release workflow with trusted publishing,
+  so no token is stored.
+- PyPI, npm and Docker Hub names. crates.io has qshift, qshift-core,
+  qshift-egress, qshift-tls and qshift-net.

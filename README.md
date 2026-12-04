@@ -31,10 +31,10 @@ Or download a build for Linux, macOS or Windows from
 checksums and build provenance; [docs/releasing.md](docs/releasing.md) shows how to
 check them.
 
-From source, with Rust 1.90 or later:
+From crates.io, with Rust 1.90 or later:
 
 ```bash
-cargo install --locked --git https://github.com/Implemit/qshift qshift --features openssl
+cargo install --locked qshift --features openssl
 ```
 
 ## Example
