@@ -98,13 +98,15 @@ jobs:
           [ "$code" -eq 2 ] && echo "$out" | grep -q "Nothing was assessed"
       - name: Package
         shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
           mkdir -p "dist/$NAME"
-          bin=target/${{ matrix.target }}/release/qshift
+          bin=target/$TARGET/release/qshift
           [ -f "$bin.exe" ] && bin="$bin.exe"
           cp "$bin" crates/qs-cli/LICENSE "dist/$NAME/"
           cd dist
-          if [[ "${{ matrix.target }}" == *windows* ]]; then
+          if [[ "$TARGET" == *windows* ]]; then
             7z a -tzip "$NAME.zip" "$NAME" >/dev/null
           else
             tar -czf "$NAME.tar.gz" "$NAME"
@@ -183,3 +185,25 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --title "qshift $VERSION" \
             --notes "Verify a download: see docs/releasing.md. Install with Homebrew: brew install implemit/tap/qshift"
+
+  crates:
+    if: github.ref_type == 'tag'
+    needs: [version, publish]
+    runs-on: ubuntu-24.04
+    # crates.io trusts only this workflow, from this repository, in this
+    # environment. The token it hands out lasts minutes and is revoked when the
+    # job ends.
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: auth
+      - name: Publish the crates
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish --workspace --locked

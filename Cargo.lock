@@ -1767,7 +1767,7 @@ dependencies = [
 
 [[package]]
 name = "qshift"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "qshift-core",
@@ -1782,7 +1782,7 @@ dependencies = [
 
 [[package]]
 name = "qshift-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1790,7 +1790,7 @@ dependencies = [
 
 [[package]]
 name = "qshift-egress"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ipnet",
  "reqwest",
@@ -1801,7 +1801,7 @@ dependencies = [
 
 [[package]]
 name = "qshift-net"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "qshift-core",
  "qshift-egress",
@@ -1815,7 +1815,7 @@ dependencies = [
 
 [[package]]
 name = "qshift-tls"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "getrandom 0.4.3",
  "openssl",

@@ -8,13 +8,14 @@ rust-version.workspace = true
 authors.workspace = true
 homepage.workspace = true
 repository.workspace = true
+readme.workspace = true
 
 [lints]
 workspace = true
 
 [dependencies]
-qshift-core = { path = "../qs-core", version = "0.1.0" }
-qshift-egress = { path = "../qs-egress", version = "0.1.0" }
+qshift-core = { path = "../qs-core", version = "0.1.1" }
+qshift-egress = { path = "../qs-egress", version = "0.1.1" }
 getrandom = "0.4.3"
 rustls = { version = "0.23.47", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
