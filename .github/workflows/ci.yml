@@ -1,0 +1,141 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 3 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RUSTFLAGS: -D warnings
+
+jobs:
+  rust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Lint
+        run: cargo clippy --workspace --all-targets --locked
+      - name: Test
+        run: cargo test --workspace --locked
+      - name: Lint and test with the OpenSSL engine
+        run: |
+          cargo clippy -p qshift --features openssl --all-targets --locked
+          cargo test -p qshift-tls --features openssl --locked
+      - name: CBOM matches the CycloneDX 1.6 schema
+        run: |
+          QSHIFT_CBOM_SAMPLE="$RUNNER_TEMP/sample.cbom.json" cargo test -p qshift-net --locked cbom
+          pipx run check-jsonschema==0.33.0 \
+            --schemafile https://raw.githubusercontent.com/CycloneDX/specification/1.6/schema/bom-1.6.schema.json \
+            "$RUNNER_TEMP/sample.cbom.json"
+
+  testbed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Start the testbed
+        run: docker compose -f testbed/compose.yml up -d --build --wait tls-modern tls-legacy ssh-modern ssh-legacy
+      - name: Scan the testbed
+        run: QSHIFT_TESTBED=1 cargo test -p qshift-net --features openssl --locked --test testbed
+      - name: Testbed logs
+        if: failure()
+        run: docker compose -f testbed/compose.yml logs
+
+  supply-chain:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+        with:
+          tool: cargo-deny,cargo-audit
+      - name: Licences, bans and sources
+        run: cargo deny check licenses bans sources
+      - name: Advisories
+        run: cargo audit --deny warnings
+      - name: Ignored advisories stay unreachable
+        run: |
+          # .cargo/audit.toml ignores chrono's advisory because only wasm32 builds use it.
+          if [ -n "$(cargo tree -i chrono -e normal --locked 2>/dev/null)" ]; then
+            echo "chrono is now a native dependency; remove the audit ignore and fix the cause" >&2
+            exit 1
+          fi
+
+  hygiene:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: No AI attribution
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ -n "$BASE" ] && [ "$BASE" != "0000000000000000000000000000000000000000" ]; then
+            scripts/check-attribution.sh "$BASE..HEAD"
+          else
+            scripts/check-attribution.sh
+          fi
+      - name: Secret scan
+        run: |
+          docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1 \
+            git /repo --redact --no-banner --exit-code 1
+      - name: No unsafe code
+        run: |
+          if grep -rn --include='*.rs' -E '\bunsafe\s*(\{|fn|impl)' crates; then
+            echo "unsafe code is not allowed in this repository" >&2
+            exit 1
+          fi
+      - name: Outbound network only through qs-egress
+        run: |
+          offenders=$(grep -rln --include='*.rs' -E 'reqwest::Client::(new|builder)|TcpStream::connect' crates \
+            | grep -v '^crates/qs-egress/' || true)
+          if [ -n "$offenders" ]; then
+            echo "Outbound connections must go through qs-egress:" >&2
+            echo "$offenders" >&2
+            exit 1
+          fi

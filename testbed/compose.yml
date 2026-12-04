@@ -1,0 +1,52 @@
+# Scan targets for tests.
+#
+# Scan targets sit on a fixed private network, since the egress guard never
+# allows loopback. Tests allow only 172.30.77.0/24. Expected findings for each
+# target are in crates/qs-net/tests/testbed.rs.
+#
+#   docker compose -f testbed/compose.yml up -d --build --wait
+#   QSHIFT_TESTBED=1 cargo test -p qshift-net --test testbed
+services:
+  tls-modern:
+    build: ./tls
+    command: ["modern"]
+    networks:
+      scan:
+        ipv4_address: 172.30.77.10
+    healthcheck: &port443
+      test: ["CMD", "nc", "-z", "127.0.0.1", "443"]
+      interval: 1s
+      retries: 30
+
+  tls-legacy:
+    build: ./tls
+    command: ["legacy"]
+    networks:
+      scan:
+        ipv4_address: 172.30.77.11
+    healthcheck: *port443
+
+  ssh-modern:
+    build: ./ssh
+    command: ["modern"]
+    networks:
+      scan:
+        ipv4_address: 172.30.77.20
+    healthcheck: &port22
+      test: ["CMD", "nc", "-z", "127.0.0.1", "22"]
+      interval: 1s
+      retries: 30
+
+  ssh-legacy:
+    build: ./ssh
+    command: ["legacy"]
+    networks:
+      scan:
+        ipv4_address: 172.30.77.21
+    healthcheck: *port22
+
+networks:
+  scan:
+    ipam:
+      config:
+        - subnet: 172.30.77.0/24

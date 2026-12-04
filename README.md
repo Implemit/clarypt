@@ -1,0 +1,131 @@
+# qshift
+
+Check a server for cryptography that quantum computers will break, and for weak
+cryptography you should already have removed.
+
+```bash
+qshift scan example.com
+qshift scan mail.example.com:587 --starttls smtp
+qshift scan example.com --ssh
+```
+
+qshift connects to the server and tests what it really does. It does not trust what
+the server says it supports.
+
+- **TLS:** versions from SSL 3.0 to TLS 1.3, every cipher suite with the server's
+  order, key exchange groups including X25519MLKEM768, SecP256r1MLKEM768 and
+  SecP384r1MLKEM1024, key exchange sizes, and every certificate it is shown.
+- **STARTTLS:** SMTP, IMAP, POP3, FTP, LDAP and Postgres.
+- **SSH:** key exchange, host keys, ciphers and MACs, and strict key exchange
+  (Terrapin).
+- **CBOM:** `--cbom file.json` writes a CycloneDX 1.6 cryptographic bill of materials.
+
+## Install
+
+```bash
+brew install implemit/tap/qshift
+```
+
+Or download a build for Linux, macOS or Windows from
+[Releases](https://github.com/Implemit/qshift/releases). Each release has signed
+checksums and build provenance; [docs/releasing.md](docs/releasing.md) shows how to
+check them.
+
+From source, with Rust 1.90 or later:
+
+```bash
+cargo install --locked --git https://github.com/Implemit/qshift qshift --features openssl
+```
+
+## Example
+
+This is a scan of the legacy TLS server in [testbed/](testbed/):
+
+```text
+$ qshift scan 172.30.77.11 --allow-range 172.30.77.0/24
+172.30.77.11:443  172.30.77.11
+  Versions      TLS 1.0
+  Cipher suites 14 accepted
+  Post-quantum  none
+  Certificate   RSA-1024, signed sha1WithRSAEncryption, expires 2027-01-03
+
+7 findings
+  Critical  4 broken cipher suites allowed
+            TLS_DH_anon_WITH_AES_128_CBC_SHA, TLS_DH_anon_WITH_AES_256_CBC_SHA, ...
+            Fix: Remove NULL, anonymous, export, RC4, DES, 3DES and IDEA suites.
+  High      Certificate uses a weak key: RSA-1024
+            CN=tls-legacy.testbed
+            Fix: Reissue the certificate with ECDSA P-256 or RSA 2048 or larger.
+  High      No post-quantum key exchange: TLS 1.3 is off
+            Fix: Turn on TLS 1.3 and enable the X25519MLKEM768 group.
+  ...
+```
+
+## How results are graded
+
+Each result records how strong its evidence is:
+
+| Evidence | Meaning |
+|---|---|
+| Offered | The server listed it. For SSH, the key exchange list says so. |
+| Selected | The server picked it, for example in a TLS HelloRetryRequest. |
+| Completed | A full handshake or key exchange finished with it alone. |
+
+A post-quantum group shows as "completed" only after a full handshake that offered
+that one group. qshift uses rustls for this, and OpenSSL for groups rustls does not
+have (built with `--features openssl`). A group neither engine can finish shows as
+"selected, not confirmed", never as a pass.
+
+Some findings are marked "track only": there is no fix yet, for example because public
+certificate authorities do not issue ML-DSA certificates. They do not fail a scan.
+
+## Use in CI
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Assessed. No finding at or above `--fail-on`. |
+| 1 | A finding to fix now is at or above `--fail-on`. |
+| 2 | Nothing was assessed, for example the server did not answer. |
+
+```bash
+qshift scan example.com --fail-on high --json > qshift.json
+```
+
+## Scanning rules
+
+Scan only servers you own or have permission to test. By default qshift connects only
+to public internet addresses. Private ranges need `--allow-range`, and loopback,
+link-local and cloud metadata addresses are always refused. qshift pauses between
+connections (`--pause-ms`, 50 by default).
+
+## Crates
+
+| Crate | What it does |
+|---|---|
+| `qshift-core` | Algorithm, cipher suite, group and SSH registries; evidence and finding types |
+| `qshift-egress` | The only outbound network path: destination policy and address checks |
+| `qshift-tls` | TLS ClientHello prober, enumeration, certificates, STARTTLS, rustls and OpenSSL confirmation |
+| `qshift-net` | Full TLS and SSH scans, findings and CBOM output |
+| `qshift` | The command-line tool |
+
+## Development
+
+```bash
+cargo test --workspace
+docker compose -f testbed/compose.yml up -d --build --wait
+QSHIFT_TESTBED=1 cargo test -p qshift-net --features openssl --test testbed
+```
+
+Every parser of server bytes has a fuzz target in [fuzz/](fuzz/). See
+[CONTRIBUTING.md](CONTRIBUTING.md).
+
+## QShift Cloud
+
+This repository is the open engine of Implemit QShift. The hosted service adds
+scheduled scans, an agent for internal hosts, cloud and code scanning, fix tracking
+and reports: https://qshift.implemit.com
+
+## Licence
+
+Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Security reports:
+[SECURITY.md](SECURITY.md). Name and logo use: [TRADEMARKS.md](TRADEMARKS.md).

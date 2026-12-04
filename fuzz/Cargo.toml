@@ -1,0 +1,62 @@
+[package]
+name = "qs-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+# Not part of the main workspace: fuzzing needs a nightly toolchain.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+qshift-core = { path = "../crates/qs-core" }
+qshift-egress = { path = "../crates/qs-egress" }
+qshift-net = { path = "../crates/qs-net" }
+qshift-tls = { path = "../crates/qs-tls" }
+url = "2"
+
+[[bin]]
+name = "egress_classify"
+path = "fuzz_targets/egress_classify.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "egress_url"
+path = "fuzz_targets/egress_url.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tls_server_flight"
+path = "fuzz_targets/tls_server_flight.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tls_key_exchange"
+path = "fuzz_targets/tls_key_exchange.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tls_certificate"
+path = "fuzz_targets/tls_certificate.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ssh_server_stream"
+path = "fuzz_targets/ssh_server_stream.rs"
+test = false
+doc = false
+bench = false

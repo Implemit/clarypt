@@ -1,0 +1,317 @@
+//! The one outbound network path for QShift.
+//!
+//! Every outbound HTTP request and raw TCP connection made by QShift code goes
+//! through this crate. It resolves names itself, checks every resolved address
+//! against a [`Policy`], and connects only to the address it checked, so DNS
+//! rebinding cannot swap in a private address between check and connect.
+//! Redirects are re-checked hop by hop, and proxies from the environment are
+//! ignored because a proxy would bypass the check.
+//!
+//! The same rule is enforced again at the network layer (VPC egress rules); this
+//! crate is the first line, not the only one.
+
+mod ip;
+mod policy;
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+use tokio::net::TcpStream;
+use url::{Host, Url};
+
+pub use ip::{ForbiddenReason, classify};
+pub use policy::Policy;
+
+#[derive(Debug, thiserror::Error)]
+pub enum EgressError {
+    #[error("destination {addr} is not allowed: {reason}")]
+    Forbidden {
+        addr: std::net::IpAddr,
+        reason: ForbiddenReason,
+    },
+    #[error("scheme {0} is not allowed")]
+    Scheme(String),
+    #[error("URL has no host")]
+    NoHost,
+    #[error("name did not resolve to any address")]
+    NoAddresses,
+    #[error("too many redirects")]
+    TooManyRedirects,
+    #[error("response body exceeded {0} bytes")]
+    BodyTooLarge(usize),
+    #[error("timed out")]
+    Timeout,
+    #[error("DNS lookup failed: {0}")]
+    Dns(#[source] std::io::Error),
+    #[error("connect failed: {0}")]
+    Connect(#[source] std::io::Error),
+    #[error("HTTP error: {0}")]
+    Http(#[from] reqwest::Error),
+}
+
+impl EgressError {
+    /// Find an egress refusal anywhere in an error chain (reqwest wraps resolver and redirect errors).
+    pub fn forbidden_in<'a>(err: &'a (dyn std::error::Error + 'static)) -> Option<&'a EgressError> {
+        let mut cur: Option<&(dyn std::error::Error + 'static)> = Some(err);
+        while let Some(e) = cur {
+            if let Some(eg) = e.downcast_ref::<EgressError>()
+                && matches!(
+                    eg,
+                    EgressError::Forbidden { .. } | EgressError::Scheme(_) | EgressError::TooManyRedirects
+                )
+            {
+                return Some(eg);
+            }
+            cur = e.source();
+        }
+        None
+    }
+}
+
+/// Resolve `host` and check every answer. Fails if any answer is forbidden:
+/// a name that resolves to both public and private addresses is treated as hostile.
+pub async fn resolve(policy: &Policy, host: &str, port: u16) -> Result<Vec<SocketAddr>, EgressError> {
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
+        policy.check(ip)?;
+        return Ok(vec![SocketAddr::new(ip, port)]);
+    }
+    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(EgressError::Dns)?
+        .collect();
+    if addrs.is_empty() {
+        return Err(EgressError::NoAddresses);
+    }
+    for a in &addrs {
+        policy.check(a.ip())?;
+    }
+    Ok(addrs)
+}
+
+/// Open a TCP connection to `host:port`, pinned to a checked address.
+/// Returns the stream and the address actually used, for the evidence record.
+pub async fn connect_tcp(
+    policy: &Policy,
+    host: &str,
+    port: u16,
+    timeout: Duration,
+) -> Result<(TcpStream, SocketAddr), EgressError> {
+    let addrs = resolve(policy, host, port).await?;
+    let mut last_err = None;
+    for addr in addrs {
+        match tokio::time::timeout(timeout, TcpStream::connect(addr)).await {
+            Ok(Ok(stream)) => return Ok((stream, addr)),
+            Ok(Err(e)) => last_err = Some(EgressError::Connect(e)),
+            Err(_) => last_err = Some(EgressError::Timeout),
+        }
+    }
+    Err(last_err.unwrap_or(EgressError::NoAddresses))
+}
+
+/// Check a URL before a request or a redirect hop: scheme, and the host if it is an IP literal.
+/// Names are checked at connect time by the pinned resolver.
+pub fn check_url(policy: &Policy, url: &Url) -> Result<(), EgressError> {
+    match url.scheme() {
+        "https" => {}
+        "http" if policy.allow_plain_http => {}
+        other => return Err(EgressError::Scheme(other.to_owned())),
+    }
+    match url.host() {
+        None => Err(EgressError::NoHost),
+        Some(Host::Ipv4(ip)) => policy.check(ip.into()),
+        Some(Host::Ipv6(ip)) => policy.check(ip.into()),
+        Some(Host::Domain(_)) => Ok(()),
+    }
+}
+
+#[derive(Debug)]
+struct PinnedResolver {
+    policy: Arc<Policy>,
+}
+
+impl Resolve for PinnedResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let policy = Arc::clone(&self.policy);
+        Box::pin(async move {
+            let addrs = resolve(&policy, name.as_str(), 0).await?;
+            let addrs: Addrs = Box::new(addrs.into_iter());
+            Ok(addrs)
+        })
+    }
+}
+
+/// HTTP client bound to a policy.
+#[derive(Debug, Clone)]
+pub struct HttpClient {
+    inner: reqwest::Client,
+    policy: Arc<Policy>,
+}
+
+impl HttpClient {
+    pub fn new(policy: Policy) -> Result<Self, EgressError> {
+        let policy = Arc::new(policy);
+        let redirect_policy = Arc::clone(&policy);
+        let max_redirects = policy.max_redirects;
+        let inner = reqwest::Client::builder()
+            .no_proxy()
+            .dns_resolver(Arc::new(PinnedResolver {
+                policy: Arc::clone(&policy),
+            }))
+            .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+                if attempt.previous().len() >= max_redirects {
+                    return attempt.error(EgressError::TooManyRedirects);
+                }
+                match check_url(&redirect_policy, attempt.url()) {
+                    Ok(()) => attempt.follow(),
+                    Err(e) => attempt.error(e),
+                }
+            }))
+            .connect_timeout(policy.connect_timeout)
+            .timeout(policy.request_timeout)
+            .user_agent(concat!(
+                "QShift/",
+                env!("CARGO_PKG_VERSION"),
+                " (+https://qshift.implemit.com/scanner)"
+            ))
+            .build()?;
+        Ok(Self { inner, policy })
+    }
+
+    /// GET a URL and read at most `policy.max_body_bytes` of the body.
+    pub async fn get(&self, url: &str) -> Result<(reqwest::StatusCode, Vec<u8>), EgressError> {
+        let url = Url::parse(url).map_err(|_| EgressError::NoHost)?;
+        check_url(&self.policy, &url)?;
+        let mut resp = self.inner.get(url).send().await?;
+        let status = resp.status();
+        let cap = self.policy.max_body_bytes;
+        let mut body = Vec::new();
+        while let Some(chunk) = resp.chunk().await? {
+            if body.len() + chunk.len() > cap {
+                return Err(EgressError::BodyTooLarge(cap));
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok((status, body))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn literal_private_ip_is_refused() {
+        let p = Policy::internet();
+        for host in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "169.254.169.254",
+            "[::1]",
+            "[fd00:ec2::254]",
+        ] {
+            assert!(
+                matches!(resolve(&p, host, 443).await, Err(EgressError::Forbidden { .. })),
+                "{host}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn localhost_name_is_refused() {
+        let p = Policy::internet();
+        assert!(matches!(
+            resolve(&p, "localhost", 443).await,
+            Err(EgressError::Forbidden { .. })
+        ));
+    }
+
+    #[test]
+    fn urls_are_checked() {
+        let p = Policy::internet();
+        let ok = Url::parse("https://example.com/").ok();
+        assert!(ok.is_some_and(|u| check_url(&p, &u).is_ok()));
+        let meta = Url::parse("http://169.254.169.254/latest/meta-data/").ok();
+        assert!(meta.is_some_and(|u| check_url(&p, &u).is_err()));
+        let file = Url::parse("file:///etc/passwd").ok();
+        assert!(file.is_some_and(|u| matches!(check_url(&p, &u), Err(EgressError::Scheme(_)))));
+        let mapped = Url::parse("https://[::ffff:127.0.0.1]/").ok();
+        assert!(mapped.is_some_and(|u| check_url(&p, &u).is_err()));
+        let decimal = Url::parse("http://2130706433/").ok(); // 127.0.0.1 in decimal form
+        assert!(decimal.is_some_and(|u| check_url(&p, &u).is_err()));
+    }
+
+    #[tokio::test]
+    async fn http_client_refuses_metadata_endpoint() {
+        let Ok(c) = HttpClient::new(Policy::internet()) else {
+            panic!("client build failed");
+        };
+        let r = c.get("https://169.254.169.254/").await;
+        assert!(matches!(r, Err(EgressError::Forbidden { .. })));
+    }
+
+    #[tokio::test]
+    async fn http_client_refuses_name_resolving_to_loopback() {
+        let Ok(c) = HttpClient::new(Policy::internet()) else {
+            panic!("client build failed");
+        };
+        let r = c.get("http://localhost:9/").await;
+        let Err(EgressError::Http(e)) = r else {
+            panic!("expected a refusal from the resolver, got {r:?}");
+        };
+        assert!(EgressError::forbidden_in(&e).is_some(), "{e:?}");
+    }
+
+    #[tokio::test]
+    async fn redirect_to_internal_address_is_refused() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let Ok(listener) = tokio::net::TcpListener::bind("127.0.0.1:0").await else {
+            panic!("bind failed");
+        };
+        let Ok(addr) = listener.local_addr() else {
+            panic!("no local addr");
+        };
+        let server = tokio::spawn(async move {
+            if let Ok((mut s, _)) = listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf).await;
+                let _ = s
+                    .write_all(b"HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest/meta-data/\r\nContent-Length: 0\r\n\r\n")
+                    .await;
+            }
+        });
+        let mut policy = Policy::internet();
+        policy.test_allow = vec!["127.0.0.1/32".parse().unwrap_or_else(|_| panic!("cidr"))];
+        let Ok(c) = HttpClient::new(policy) else {
+            panic!("client build failed");
+        };
+        let r = c.get(&format!("http://{addr}/")).await;
+        server.abort();
+        let Err(EgressError::Http(e)) = r else {
+            panic!("expected the redirect to be refused, got {r:?}");
+        };
+        assert!(
+            matches!(EgressError::forbidden_in(&e), Some(EgressError::Forbidden { .. })),
+            "{e:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn lan_policy_allows_listed_range_only() {
+        let Ok(p) = Policy::lan(&["192.168.10.0/24"]) else {
+            panic!("bad cidr");
+        };
+        assert!(resolve(&p, "192.168.10.20", 443).await.is_ok());
+        assert!(resolve(&p, "192.168.11.20", 443).await.is_err());
+        assert!(resolve(&p, "169.254.169.254", 80).await.is_err());
+        let Ok(p) = Policy::lan(&["127.0.0.0/8"]) else {
+            panic!("bad cidr");
+        };
+        assert!(
+            resolve(&p, "127.0.0.1", 80).await.is_err(),
+            "loopback can never be listed"
+        );
+    }
+}

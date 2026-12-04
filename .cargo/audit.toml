@@ -1,0 +1,8 @@
+# cargo audit settings. Each ignored advisory needs a reason and a review date.
+[advisories]
+ignore = [
+  # chrono is unmaintained (2026-09-14). It is only in Cargo.lock through
+  # russh-util's wasm32-only dependency; no target we build compiles it.
+  # Check `cargo tree -i chrono -e normal` stays empty. Review 2027-03-01.
+  "RUSTSEC-2026-0543",
+]

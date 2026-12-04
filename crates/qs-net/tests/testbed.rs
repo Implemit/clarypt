@@ -1,0 +1,186 @@
+//! Scans of the testbed servers, each with known expected findings.
+//!
+//! These tests need the testbed and skip without it:
+//!
+//!   docker compose -f testbed/compose.yml up -d --build --wait
+//!   QSHIFT_TESTBED=1 cargo test -p qshift-net --test testbed
+
+use std::time::Duration;
+
+use qshift_core::{EvidenceState, FindingClass, TlsVersion};
+use qshift_egress::Policy;
+use qshift_net::{Finding, TlsOptions, confirm_ssh, probe_ssh, scan_tls, ssh_findings, tls_findings};
+
+const TLS_MODERN: &str = "172.30.77.10";
+const TLS_LEGACY: &str = "172.30.77.11";
+const SSH_MODERN: &str = "172.30.77.20";
+const SSH_LEGACY: &str = "172.30.77.21";
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn enabled() -> bool {
+    let on = std::env::var_os("QSHIFT_TESTBED").is_some();
+    if !on {
+        eprintln!("skipped: set QSHIFT_TESTBED=1 with the testbed running");
+    }
+    on
+}
+
+fn policy() -> Result<Policy, Box<dyn std::error::Error>> {
+    Ok(Policy::lan(&["172.30.77.0/24"])?)
+}
+
+fn controls(findings: &[Finding]) -> Vec<&'static str> {
+    findings.iter().map(|f| f.control).collect()
+}
+
+fn fix_now(findings: &[Finding]) -> Vec<&'static str> {
+    findings
+        .iter()
+        .filter(|f| f.class == FindingClass::FixNow)
+        .map(|f| f.control)
+        .collect()
+}
+
+fn opts() -> TlsOptions {
+    let mut o = TlsOptions::new(443);
+    o.pause = Duration::from_millis(5);
+    o
+}
+
+#[tokio::test]
+async fn tls_modern_completes_hybrid_and_has_nothing_to_fix() -> TestResult {
+    if !enabled() {
+        return Ok(());
+    }
+    let r = scan_tls(&policy()?, TLS_MODERN, &opts()).await;
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert!(r.supports(TlsVersion::Tls13));
+    assert!(!r.supports(TlsVersion::Tls12));
+    let state = |name: &str| r.groups.iter().find(|g| g.name == name).and_then(|g| g.state);
+    assert_eq!(state("X25519MLKEM768"), Some(EvidenceState::Completed));
+    // rustls has no SecP384r1MLKEM1024: only the OpenSSL engine completes it.
+    let p384 = if cfg!(feature = "openssl") {
+        EvidenceState::Completed
+    } else {
+        EvidenceState::Selected
+    };
+    assert_eq!(state("SecP384r1MLKEM1024"), Some(p384));
+    assert_eq!(state("secp256r1"), None);
+
+    let f = tls_findings(&r);
+    let real: Vec<&str> = f
+        .iter()
+        .filter(|f| f.class == FindingClass::FixNow && f.control != "tls.kex.pq-unconfirmed")
+        .map(|f| f.control)
+        .collect();
+    assert!(real.is_empty(), "unexpected findings: {real:?}");
+    assert!(controls(&f).contains(&"tls.cert.quantum-vulnerable"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn tls_legacy_shows_every_planted_weakness() -> TestResult {
+    if !enabled() {
+        return Ok(());
+    }
+    let r = scan_tls(&policy()?, TLS_LEGACY, &opts()).await;
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert!(r.supports(TlsVersion::Tls10));
+    assert!(!r.supports(TlsVersion::Tls13));
+    assert_eq!(r.certificates.len(), 2, "leaf and test CA");
+
+    let f = fix_now(&tls_findings(&r));
+    for want in [
+        "tls.version.deprecated",
+        "tls.kex.no-pq",
+        "tls.kex.weak-params",
+        "tls.suite.broken",
+        "tls.suite.no-forward-secrecy",
+        "tls.cert.weak-key",
+        "tls.cert.weak-signature",
+    ] {
+        assert!(f.contains(&want), "missing {want} in {f:?}");
+    }
+    assert!(!f.contains(&"tls.version.ssl3"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn ssh_modern_completes_mlkem() -> TestResult {
+    if !enabled() {
+        return Ok(());
+    }
+    let p = policy()?;
+    let s = probe_ssh(
+        &p,
+        SSH_MODERN,
+        22,
+        Duration::from_secs(5),
+        Duration::from_secs(10),
+    )
+    .await?;
+    assert!(s.ident.software.starts_with("OpenSSH_10"));
+    assert!(s.kexinit.strict_kex());
+    let kex = confirm_ssh(
+        &p,
+        &s,
+        Duration::from_secs(5),
+        Duration::from_secs(10),
+        Duration::from_millis(5),
+    )
+    .await;
+    let mlkem = kex.iter().find(|e| e.name == "mlkem768x25519-sha256");
+    assert_eq!(mlkem.map(|e| e.state), Some(EvidenceState::Completed));
+    // russh has no sntrup, so it stays advertised only.
+    assert!(
+        kex.iter()
+            .filter(|e| e.name.starts_with("sntrup"))
+            .all(|e| e.state == EvidenceState::Offered && e.note.is_some())
+    );
+
+    let f = fix_now(&ssh_findings(&s, &kex));
+    assert!(f.is_empty(), "unexpected findings: {f:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn ssh_legacy_completes_sha1_key_exchange() -> TestResult {
+    if !enabled() {
+        return Ok(());
+    }
+    let p = policy()?;
+    let s = probe_ssh(
+        &p,
+        SSH_LEGACY,
+        22,
+        Duration::from_secs(5),
+        Duration::from_secs(10),
+    )
+    .await?;
+    let kex = confirm_ssh(
+        &p,
+        &s,
+        Duration::from_secs(5),
+        Duration::from_secs(10),
+        Duration::from_millis(5),
+    )
+    .await;
+    let findings = ssh_findings(&s, &kex);
+    let f = fix_now(&findings);
+    for want in ["ssh.kex.no-pq", "ssh.kex.broken", "ssh.hostkey.broken"] {
+        assert!(f.contains(&want), "missing {want} in {f:?}");
+    }
+    let broken = findings.iter().find(|f| f.control == "ssh.kex.broken");
+    assert_eq!(broken.map(|f| f.evidence), Some(EvidenceState::Completed));
+    Ok(())
+}
+
+#[tokio::test]
+async fn loopback_stays_refused_even_with_a_lan_policy() -> TestResult {
+    // Runs without the testbed: the egress guard must refuse before connecting.
+    let r = scan_tls(&policy()?, "127.0.0.1", &opts()).await;
+    assert!(!r.reachable());
+    assert!(r.errors.iter().any(|e| e.contains("loopback")), "{:?}", r.errors);
+    Ok(())
+}

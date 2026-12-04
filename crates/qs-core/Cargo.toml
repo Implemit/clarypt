@@ -1,0 +1,19 @@
+[package]
+name = "qshift-core"
+description = "Core model for Implemit QShift: algorithms, TLS groups, evidence, findings and closure rules"
+license = "Apache-2.0"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+homepage.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"

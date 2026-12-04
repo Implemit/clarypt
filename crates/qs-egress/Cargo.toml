@@ -1,0 +1,23 @@
+[package]
+name = "qshift-egress"
+description = "The single outbound network path for Implemit QShift: destination policy, DNS pinning and SSRF guard"
+license = "Apache-2.0"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+homepage.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ipnet = "2.12.3"
+reqwest = { version = "0.13.5", default-features = false, features = ["http2", "rustls"] }
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["net", "time", "rt", "macros"] }
+url = "2.5.9"
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "io-util"] }

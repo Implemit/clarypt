@@ -1,0 +1,461 @@
+//! `qshift`: check servers for weak and quantum-vulnerable cryptography.
+
+use std::process::ExitCode;
+use std::time::Duration;
+
+use clap::{Parser, Subcommand, ValueEnum};
+use qshift_core::{EvidenceState, FindingClass, Severity, TlsVersion};
+use qshift_egress::Policy;
+use qshift_net::findings::sort;
+use qshift_net::{
+    Finding, KexEvidence, SshServer, TlsOptions, TlsReport, confirm_ssh, probe_ssh, scan_tls, ssh_findings,
+    tls_findings,
+};
+use qshift_tls::{Starttls, VersionSupport};
+use serde::Serialize;
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "qshift",
+    version,
+    about = "Check servers for weak and quantum-vulnerable cryptography"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand, Debug)]
+enum Command {
+    /// Scan a server's TLS, and optionally its SSH.
+    Scan(ScanArgs),
+}
+
+#[derive(clap::Args, Debug)]
+struct ScanArgs {
+    /// Host name or IP address, with an optional port: example.com, example.com:8443, [2001:db8::1]:443
+    target: String,
+    /// Run a plaintext opening before TLS. The port defaults to the protocol's usual one.
+    #[arg(long, value_enum)]
+    starttls: Option<Proto>,
+    /// Also check SSH on this port.
+    #[arg(long, num_args = 0..=1, default_missing_value = "22", value_name = "PORT")]
+    ssh: Option<u16>,
+    /// Skip the TLS scan (with --ssh).
+    #[arg(long)]
+    no_tls: bool,
+    /// Print the full result as JSON.
+    #[arg(long)]
+    json: bool,
+    /// Write a CycloneDX 1.6 CBOM to this file. Use - for standard output.
+    #[arg(long, value_name = "FILE")]
+    cbom: Option<std::path::PathBuf>,
+    /// Exit with code 1 when a fix-now finding is at or above this level.
+    #[arg(long, value_enum, value_name = "LEVEL")]
+    fail_on: Option<Level>,
+    /// Allow private addresses in this range, e.g. 10.0.0.0/8. Repeat for more.
+    #[arg(long = "allow-range", value_name = "CIDR")]
+    allow_ranges: Vec<String>,
+    /// Pause between connections, in milliseconds.
+    #[arg(long, default_value_t = 50)]
+    pause_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum Proto {
+    Smtp,
+    Imap,
+    Pop3,
+    Ftp,
+    Ldap,
+    Postgres,
+}
+
+impl From<Proto> for Starttls {
+    fn from(p: Proto) -> Self {
+        match p {
+            Proto::Smtp => Self::Smtp,
+            Proto::Imap => Self::Imap,
+            Proto::Pop3 => Self::Pop3,
+            Proto::Ftp => Self::Ftp,
+            Proto::Ldap => Self::Ldap,
+            Proto::Postgres => Self::Postgres,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum Level {
+    Low,
+    Medium,
+    High,
+    Critical,
+}
+
+impl From<Level> for Severity {
+    fn from(l: Level) -> Self {
+        match l {
+            Level::Low => Self::Low,
+            Level::Medium => Self::Medium,
+            Level::High => Self::High,
+            Level::Critical => Self::Critical,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Output<'a> {
+    tls: Option<&'a TlsReport>,
+    ssh: Option<&'a SshServer>,
+    ssh_kex: &'a [KexEvidence],
+    ssh_error: Option<String>,
+    findings: &'a [Finding],
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let Command::Scan(args) = cli.command;
+    let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("Could not start: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    rt.block_on(scan(args))
+}
+
+/// Split `host`, `host:port` or `[v6]:port`.
+fn split_target(t: &str) -> Option<(String, Option<u16>)> {
+    if let Some(rest) = t.strip_prefix('[') {
+        let (host, after) = rest.split_once(']')?;
+        let port = match after.strip_prefix(':') {
+            Some(p) => Some(p.parse().ok()?),
+            None if after.is_empty() => None,
+            None => return None,
+        };
+        return Some((host.to_owned(), port));
+    }
+    match t.rsplit_once(':') {
+        // A bare IPv6 address has several colons and no port.
+        Some((h, _)) if h.contains(':') => Some((t.to_owned(), None)),
+        Some((h, p)) => Some((h.to_owned(), Some(p.parse().ok()?))),
+        None => Some((t.to_owned(), None)),
+    }
+    .filter(|(h, _)| !h.is_empty())
+}
+
+async fn scan(args: ScanArgs) -> ExitCode {
+    let Some((host, port)) = split_target(&args.target) else {
+        eprintln!("Target must be a host name or IP address, with an optional :port.");
+        return ExitCode::from(2);
+    };
+    let policy = if args.allow_ranges.is_empty() {
+        Policy::internet()
+    } else {
+        let ranges: Vec<&str> = args.allow_ranges.iter().map(String::as_str).collect();
+        match Policy::lan(&ranges) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("Bad --allow-range: {e}");
+                return ExitCode::from(2);
+            }
+        }
+    };
+
+    let mut findings = Vec::new();
+    let mut assessed = false;
+
+    let tls = if args.no_tls {
+        None
+    } else {
+        let starttls = args.starttls.map(Starttls::from);
+        let mut opts = TlsOptions::new(port.unwrap_or_else(|| starttls.map_or(443, Starttls::default_port)));
+        opts.starttls = starttls;
+        opts.pause = Duration::from_millis(args.pause_ms);
+        let report = scan_tls(&policy, &host, &opts).await;
+        assessed |= report.reachable();
+        findings.extend(tls_findings(&report));
+        Some(report)
+    };
+
+    let mut ssh_kex = Vec::new();
+    let (ssh, ssh_error) = match args.ssh {
+        None => (None, None),
+        Some(p) => {
+            match probe_ssh(&policy, &host, p, Duration::from_secs(5), Duration::from_secs(10)).await {
+                Ok(s) => {
+                    assessed = true;
+                    ssh_kex = confirm_ssh(
+                        &policy,
+                        &s,
+                        Duration::from_secs(5),
+                        Duration::from_secs(10),
+                        Duration::from_millis(args.pause_ms),
+                    )
+                    .await;
+                    findings.extend(ssh_findings(&s, &ssh_kex));
+                    (Some(s), None)
+                }
+                Err(e) => (None, Some(e.to_string())),
+            }
+        }
+    };
+    sort(&mut findings);
+
+    if let Some(path) = &args.cbom
+        && let Err(e) = write_cbom(path, tls.as_ref(), ssh.as_ref())
+    {
+        eprintln!("Could not write the CBOM to {}: {e}", path.display());
+        return ExitCode::from(2);
+    }
+
+    if args.json {
+        let out = Output {
+            tls: tls.as_ref(),
+            ssh: ssh.as_ref(),
+            ssh_kex: &ssh_kex,
+            ssh_error: ssh_error.clone(),
+            findings: &findings,
+        };
+        match serde_json::to_string_pretty(&out) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("Could not write JSON: {e}");
+                return ExitCode::from(2);
+            }
+        }
+    } else {
+        if let Some(r) = &tls {
+            print_tls(r);
+        }
+        if let Some(s) = &ssh {
+            print_ssh(s, &ssh_kex);
+        }
+        if let Some(e) = &ssh_error {
+            println!("SSH: {e}");
+        }
+        if assessed {
+            print_findings(&findings);
+        } else {
+            println!("Nothing was assessed, so there are no results.");
+        }
+    }
+
+    if !assessed {
+        return ExitCode::from(2);
+    }
+    if let Some(level) = args.fail_on {
+        let min = Severity::from(level);
+        if findings
+            .iter()
+            .any(|f| f.class == FindingClass::FixNow && f.severity >= min)
+        {
+            return ExitCode::from(1);
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn write_cbom(
+    path: &std::path::Path,
+    tls: Option<&TlsReport>,
+    ssh: Option<&SshServer>,
+) -> std::io::Result<()> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
+    let bom = qshift_net::cbom::cbom(
+        tls,
+        ssh,
+        &uuid::Uuid::new_v4().to_string(),
+        &qshift_net::cbom::rfc3339(now),
+    );
+    let text = serde_json::to_string_pretty(&bom).map_err(std::io::Error::other)?;
+    if path.as_os_str() == "-" {
+        println!("{text}");
+        Ok(())
+    } else {
+        std::fs::write(path, text + "\n")
+    }
+}
+
+fn version_name(v: TlsVersion) -> &'static str {
+    match v {
+        TlsVersion::Ssl3 => "SSL 3.0",
+        TlsVersion::Tls10 => "TLS 1.0",
+        TlsVersion::Tls11 => "TLS 1.1",
+        TlsVersion::Tls12 => "TLS 1.2",
+        TlsVersion::Tls13 => "TLS 1.3",
+    }
+}
+
+fn print_tls(r: &TlsReport) {
+    let via = r
+        .starttls
+        .map(|p| format!(" via STARTTLS ({p:?})"))
+        .unwrap_or_default();
+    let addr = r.addr.map(|a| format!("  {}", a.ip())).unwrap_or_default();
+    println!("{}:{}{via}{addr}", r.host, r.port);
+    if !r.reachable() {
+        for e in &r.errors {
+            println!("  Not assessed: {e}");
+        }
+        if r.errors.is_empty() {
+            println!("  Not assessed: no TLS version answered");
+        }
+        println!();
+        return;
+    }
+    let on: Vec<&str> = r
+        .versions
+        .iter()
+        .filter(|v| v.support == VersionSupport::Supported)
+        .map(|v| version_name(v.version))
+        .collect();
+    println!("  {:<14}{}", "Versions", on.join(", "));
+    let suites: usize = r.suites.iter().map(|s| s.accepted.len()).sum();
+    println!("  {:<14}{suites} accepted", "Cipher suites");
+    let pq: Vec<String> = r
+        .groups
+        .iter()
+        .filter(|g| qshift_core::NamedGroup::by_code(g.group).is_some_and(|n| n.is_post_quantum()))
+        .filter_map(|g| {
+            g.state.map(|s| match s {
+                EvidenceState::Completed | EvidenceState::Authenticated => format!("{} (completed)", g.name),
+                _ => format!("{} (selected, not confirmed)", g.name),
+            })
+        })
+        .collect();
+    let pq_line = if pq.is_empty() {
+        "none".to_owned()
+    } else {
+        pq.join(", ")
+    };
+    println!("  {:<14}{pq_line}", "Post-quantum");
+    for c in r.certificates.iter().filter(|c| c.position == 0) {
+        println!(
+            "  {:<14}{}, signed {}, expires {}",
+            "Certificate",
+            c.cert.key.algorithm,
+            c.cert.signature.algorithm,
+            date(c.cert.not_after)
+        );
+    }
+    for e in &r.errors {
+        println!("  Partly assessed: {e}");
+    }
+    println!();
+}
+
+fn print_ssh(s: &SshServer, kex: &[KexEvidence]) {
+    println!("SSH {}  {}  {}", s.addr.port(), s.addr.ip(), s.ident.software);
+    let offered: Vec<&str> = s
+        .kexinit
+        .kex
+        .iter()
+        .filter(|k| !qshift_core::ssh::KEX_PSEUDO.contains(&k.as_str()))
+        .take(3)
+        .map(String::as_str)
+        .collect();
+    println!("  {:<14}{}", "Key exchange", offered.join(", "));
+    let pq: Vec<String> = kex
+        .iter()
+        .filter(|e| {
+            qshift_core::ssh::SshAlgorithm::status_of(qshift_core::ssh::SshKind::Kex, &e.name)
+                == qshift_core::QuantumStatus::Hybrid
+        })
+        .map(|e| match e.state {
+            EvidenceState::Completed => format!("{} (completed)", e.name),
+            _ => format!("{} (offered, not confirmed)", e.name),
+        })
+        .collect();
+    let pq_line = if pq.is_empty() {
+        "none".to_owned()
+    } else {
+        pq.join(", ")
+    };
+    println!("  {:<14}{pq_line}", "Post-quantum");
+    println!();
+}
+
+fn print_findings(findings: &[Finding]) {
+    match findings.len() {
+        0 => {
+            println!("No findings");
+            return;
+        }
+        1 => println!("1 finding"),
+        n => println!("{n} findings"),
+    }
+    for f in findings {
+        let level = match f.severity {
+            Severity::Info => "Info",
+            Severity::Low => "Low",
+            Severity::Medium => "Medium",
+            Severity::High => "High",
+            Severity::Critical => "Critical",
+        };
+        let track = if f.class == FindingClass::EcosystemBlocked {
+            " (track only)"
+        } else {
+            ""
+        };
+        println!("  {level:<10}{}{track}", f.title);
+        if !f.items.is_empty() {
+            let shown: Vec<&str> = f.items.iter().take(6).map(String::as_str).collect();
+            let more = f.items.len().saturating_sub(shown.len());
+            let tail = if more > 0 {
+                format!(" and {more} more")
+            } else {
+                String::new()
+            };
+            println!("  {:<10}{}{tail}", "", shown.join(", "));
+        }
+        println!("  {:<10}Fix: {}", "", f.fix);
+    }
+}
+
+/// Unix seconds to YYYY-MM-DD (UTC), without a date library.
+fn date(secs: i64) -> String {
+    let days = secs.div_euclid(86_400);
+    // Howard Hinnant's civil_from_days.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn targets() {
+        assert_eq!(split_target("example.com"), Some(("example.com".into(), None)));
+        assert_eq!(
+            split_target("example.com:8443"),
+            Some(("example.com".into(), Some(8443)))
+        );
+        assert_eq!(
+            split_target("[2001:db8::1]:443"),
+            Some(("2001:db8::1".into(), Some(443)))
+        );
+        assert_eq!(split_target("2001:db8::1"), Some(("2001:db8::1".into(), None)));
+        assert_eq!(split_target("example.com:http"), None);
+        assert_eq!(split_target(":443"), None);
+    }
+
+    #[test]
+    fn dates() {
+        assert_eq!(date(0), "1970-01-01");
+        assert_eq!(date(1_798_675_200), "2026-12-31");
+        assert_eq!(date(951_782_400), "2000-02-29");
+    }
+}
