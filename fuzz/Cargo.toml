@@ -17,6 +17,7 @@ qshift-core = { path = "../crates/qs-core" }
 qshift-egress = { path = "../crates/qs-egress" }
 qshift-net = { path = "../crates/qs-net" }
 qshift-tls = { path = "../crates/qs-tls" }
+tokio = { version = "1.54.1", default-features = false }
 url = "2"
 
 [[bin]]
@@ -57,6 +58,13 @@ bench = false
 [[bin]]
 name = "ssh_server_stream"
 path = "fuzz_targets/ssh_server_stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "starttls_reply"
+path = "fuzz_targets/starttls_reply.rs"
 test = false
 doc = false
 bench = false

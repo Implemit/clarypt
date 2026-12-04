@@ -2,4 +2,5 @@
 FROM alpine:3.22
 RUN apk add --no-cache openssl
 COPY entrypoint.sh /entrypoint.sh
+# nosemgrep: dockerfile.security.missing-user-entrypoint.missing-user-entrypoint -- test-only server on a private CI network
 ENTRYPOINT ["/bin/sh", "/entrypoint.sh"]
