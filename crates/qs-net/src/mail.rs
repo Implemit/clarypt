@@ -167,7 +167,7 @@ pub enum MailError {
 /// Look up the inbound mail posture of `domain`.
 pub async fn mail_posture(domain: &str) -> Result<MailPosture, MailError> {
     let domain = normalise_domain(domain).ok_or_else(|| MailError::BadDomain(domain.to_owned()))?;
-    let dns = Dns::validating().map_err(|e| MailError::Dns(e.to_string()))?;
+    let dns = Dns::validating_or_plain().map_err(|e| MailError::Dns(e.to_string()))?;
     let validating = dns.validates().await;
     let mut errors = Vec::new();
 
@@ -306,6 +306,13 @@ fn dane_state(
         return DaneState::NotChecked;
     }
     let tlsa_state = DnssecState::of(tlsa.dnssec, true);
+    // Records the resolver could not check prove nothing either way.
+    let unchecked = (!implicit && mx == DnssecState::NotChecked)
+        || address == DnssecState::NotChecked
+        || tlsa_state == DnssecState::NotChecked;
+    if unchecked {
+        return DaneState::NotChecked;
+    }
     let not_secure = [
         (!implicit && mx != DnssecState::Secure, "MX records"),
         (address != DnssecState::Secure, "host addresses"),
@@ -735,6 +742,30 @@ mod tests {
         assert_eq!(
             dane_state(&checked(Dnssec::Secure, 1), Secure, Secure, false, true),
             DaneState::Unusable
+        );
+    }
+
+    #[test]
+    fn records_the_resolver_could_not_check_prove_nothing() {
+        use DnssecState::{NotChecked, Secure};
+        // A resolver that drops the proof records: no DANE finding either way.
+        assert_eq!(
+            dane_state(
+                &checked(Dnssec::Indeterminate, 3),
+                NotChecked,
+                NotChecked,
+                false,
+                true
+            ),
+            DaneState::NotChecked
+        );
+        assert_eq!(
+            dane_state(&checked(Dnssec::Indeterminate, 3), Secure, Secure, false, true),
+            DaneState::NotChecked
+        );
+        assert_eq!(
+            dane_state(&checked(Dnssec::Secure, 3), NotChecked, Secure, true, true),
+            DaneState::Published
         );
     }
 }

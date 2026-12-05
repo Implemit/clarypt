@@ -7,6 +7,12 @@
 //! trust anchor and reports, per answer, whether the chain of signatures holds.
 //! A resolver that strips DNSSEC data cannot prove anything, so callers check
 //! [`Dns::validates`] before treating "insecure" as a fact about the zone.
+//!
+//! Some resolvers (the AWS VPC resolver among them) pass signatures but drop the
+//! NSEC/NSEC3 records that prove a zone is unsigned, so every answer from an
+//! unsigned zone fails validation. [`Dns::validating_or_plain`] then takes the
+//! answer from a plain lookup and marks it [`Dnssec::Indeterminate`]: the records
+//! are read, and nothing is claimed about their signatures.
 
 use std::net::IpAddr;
 
@@ -125,6 +131,8 @@ pub fn validator_supports(algorithm: u8) -> bool {
 pub struct Dns {
     resolver: TokioResolver,
     validating: bool,
+    /// Asked when a validating lookup fails; its answers are never `Secure`.
+    plain: Option<TokioResolver>,
 }
 
 /// A trailing dot makes the name absolute, so no search domain is appended.
@@ -147,14 +155,27 @@ impl Dns {
         Self::build(true)
     }
 
-    fn build(validate: bool) -> Result<Self, DnsError> {
+    /// As [`Dns::validating`], but an answer that fails validation is looked up
+    /// again without it and comes back [`Dnssec::Indeterminate`].
+    pub fn validating_or_plain() -> Result<Self, DnsError> {
+        Ok(Self {
+            plain: Some(Self::resolver(false)?),
+            ..Self::build(true)?
+        })
+    }
+
+    fn resolver(validate: bool) -> Result<TokioResolver, DnsError> {
         let mut builder = TokioResolver::builder_tokio().map_err(|e| DnsError::Failed(e.to_string()))?;
         builder.options_mut().ip_strategy = LookupIpStrategy::Ipv4AndIpv6;
         builder.options_mut().validate = validate;
-        let resolver = builder.build().map_err(|e| DnsError::Failed(e.to_string()))?;
+        builder.build().map_err(|e| DnsError::Failed(e.to_string()))
+    }
+
+    fn build(validate: bool) -> Result<Self, DnsError> {
         Ok(Self {
-            resolver,
+            resolver: Self::resolver(validate)?,
             validating: validate,
+            plain: None,
         })
     }
 
@@ -169,23 +190,29 @@ impl Dns {
     }
 
     async fn checked(&self, name: &str, kind: RecordType) -> Result<Checked<RData>, DnsError> {
-        let lookup = self
-            .resolver
-            .lookup(absolute(name).as_str(), kind)
-            .await
-            .map_err(|e| {
-                if e.is_no_records_found() || e.is_nx_domain() {
-                    DnsError::NotFound
-                } else {
-                    DnsError::Failed(e.to_string())
-                }
-            })?;
+        let ask = |resolver: &TokioResolver| {
+            let resolver = resolver.clone();
+            let name = absolute(name);
+            async move {
+                resolver.lookup(name.as_str(), kind).await.map_err(|e| {
+                    if e.is_no_records_found() || e.is_nx_domain() {
+                        DnsError::NotFound
+                    } else {
+                        DnsError::Failed(e.to_string())
+                    }
+                })
+            }
+        };
+        let (lookup, proven) = match (ask(&self.resolver).await, &self.plain) {
+            (Err(DnsError::Failed(_)), Some(plain)) => (ask(plain).await?, false),
+            (found, _) => (found?, true),
+        };
         let answers: Vec<_> = lookup
             .answers()
             .iter()
             .filter(|r| r.record_type() == kind)
             .collect();
-        let dnssec = if self.validating {
+        let dnssec = if self.validating && proven {
             answers
                 .iter()
                 .map(|r| Dnssec::of(r.proof))
@@ -206,17 +233,23 @@ impl Dns {
 
     /// A and AAAA addresses.
     pub async fn ips(&self, name: &str) -> Result<Vec<IpAddr>, DnsError> {
-        let found = self
-            .resolver
-            .lookup_ip(absolute(name).as_str())
-            .await
-            .map_err(|e| {
-                if e.is_no_records_found() || e.is_nx_domain() {
-                    DnsError::NotFound
-                } else {
-                    DnsError::Failed(e.to_string())
-                }
-            })?;
+        let ask = |resolver: &TokioResolver| {
+            let resolver = resolver.clone();
+            let name = absolute(name);
+            async move {
+                resolver.lookup_ip(name.as_str()).await.map_err(|e| {
+                    if e.is_no_records_found() || e.is_nx_domain() {
+                        DnsError::NotFound
+                    } else {
+                        DnsError::Failed(e.to_string())
+                    }
+                })
+            }
+        };
+        let found = match (ask(&self.resolver).await, &self.plain) {
+            (Err(DnsError::Failed(_)), Some(plain)) => ask(plain).await?,
+            (found, _) => found?,
+        };
         let mut ips: Vec<IpAddr> = found.iter().collect();
         ips.sort();
         ips.dedup();
