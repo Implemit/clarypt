@@ -19,6 +19,7 @@ const BODY_MAX_BYTES: usize = 4 * 1024 * 1024;
 const ENTITIES_MAX: usize = 500;
 const KEYS_MAX: usize = 1000;
 const DEPTH_MAX: usize = 64;
+const AFTER_ROOT: &str = "the metadata has content after its root element";
 const TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -127,6 +128,9 @@ pub fn parse_metadata(body: &[u8]) -> Result<SamlMetadata, String> {
     let mut purpose: Option<String> = None;
     let mut cert_text: Option<String> = None;
     let mut saw_root = false;
+    // Set once the root element has closed: only comments and processing
+    // instructions may follow it.
+    let mut root_closed = false;
     loop {
         let ev = reader
             .read_event()
@@ -136,6 +140,9 @@ pub fn parse_metadata(body: &[u8]) -> Result<SamlMetadata, String> {
                 return Err("the metadata has a document type declaration, which is refused".to_owned());
             }
             Event::Start(ref e) | Event::Empty(ref e) => {
+                if root_closed {
+                    return Err(AFTER_ROOT.to_owned());
+                }
                 let local = e.local_name().as_ref().to_owned();
                 if !saw_root {
                     if !matches!(local.as_str(), "EntityDescriptor" | "EntitiesDescriptor") {
@@ -178,7 +185,12 @@ pub fn parse_metadata(body: &[u8]) -> Result<SamlMetadata, String> {
                         return Err(format!("the metadata nests deeper than {DEPTH_MAX} elements"));
                     }
                     stack.push(local);
+                } else if stack.is_empty() {
+                    root_closed = true;
                 }
+            }
+            Event::Text(_) | Event::CData(_) if root_closed => {
+                return Err(AFTER_ROOT.to_owned());
             }
             Event::Text(t) => {
                 if let Some(c) = cert_text.as_mut() {
@@ -204,6 +216,7 @@ pub fn parse_metadata(body: &[u8]) -> Result<SamlMetadata, String> {
                     purpose = None;
                 }
                 stack.pop();
+                root_closed = stack.is_empty();
             }
             Event::Eof => {
                 if let Some(open) = stack.last() {
@@ -340,6 +353,29 @@ mod tests {
         assert!(parse_metadata(b"<EntityDescriptor>").is_err());
         let deep = format!("<EntityDescriptor>{}", "<a>".repeat(100));
         assert!(parse_metadata(deep.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn only_comments_and_instructions_may_follow_the_root() {
+        let after =
+            |tail: &str| parse_metadata(format!("<EntityDescriptor entityID=\"a\"/>{tail}").as_bytes());
+        for bad in ["<EntitiesDescriptor/>", "<x></x>", "text", "<![CDATA[x]]>"] {
+            assert!(
+                matches!(after(bad), Err(e) if e.contains("after its root")),
+                "{bad}"
+            );
+        }
+        let nested = parse_metadata(
+            b"<EntitiesDescriptor><EntityDescriptor/></EntitiesDescriptor><EntityDescriptor/>",
+        );
+        assert!(matches!(nested, Err(e) if e.contains("after its root")));
+        // A declaration's text inside a comment or instruction is not a declaration.
+        for ok in ["", "<!-- <!DOCTYPE x> -->", "<?pi <!DOCTYPE x>?>"] {
+            assert!(after(ok).is_ok(), "{ok}");
+        }
+        // Found by the fuzzer: a second root after instructions that hold "<!DOCTYPE".
+        let found = b"<?.?><EntitiesDescriptor/>sDe<?<!DOCTYPE><?>I*&;<EntitiesDescriptor/>";
+        assert!(parse_metadata(found).is_err());
     }
 
     /// A self-signed RSA-1024 test certificate, made for this fixture only.
