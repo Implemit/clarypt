@@ -237,6 +237,34 @@ where
     }
 }
 
+/// What a failed TLSA lookup says about a mail host.
+fn failed_tlsa(
+    error: String,
+    mx_dnssec: DnssecState,
+    address_dnssec: DnssecState,
+    implicit: bool,
+    validating: bool,
+) -> DaneState {
+    // Without proof either way there is no knowing whether senders would look, so
+    // a failed lookup says nothing about the domain.
+    if !validating
+        || address_dnssec == DnssecState::NotChecked
+        || (!implicit && mx_dnssec == DnssecState::NotChecked)
+    {
+        return DaneState::NotChecked;
+    }
+    // RFC 7672 §2.2: senders look up TLSA only when the MX records (unless
+    // implicit) and the host's addresses validate. Elsewhere a failed lookup
+    // changes nothing for them, and unsigned zones often answer it badly.
+    let senders_look =
+        (implicit || mx_dnssec == DnssecState::Secure) && address_dnssec == DnssecState::Secure;
+    if senders_look {
+        DaneState::LookupFailed(error)
+    } else {
+        DaneState::None
+    }
+}
+
 async fn mail_host(
     dns: &Dns,
     mx: &qshift_egress::dns::Mx,
@@ -257,15 +285,12 @@ async fn mail_host(
         }
     };
     let name = format!("_25._tcp.{}", mx.exchange);
-    // RFC 7672 §2.2: senders look up TLSA only when the MX records (unless
-    // implicit) and the host's addresses validate. Elsewhere a failed lookup
-    // changes nothing for them, and unsigned zones often answer it badly.
-    let senders_look =
-        (implicit || mx_dnssec == DnssecState::Secure) && address_dnssec == DnssecState::Secure;
     let (dane, records) = match retry(|| dns.tlsa(&name)).await {
         Err(DnsError::NotFound) => (DaneState::None, Vec::new()),
-        Err(DnsError::Failed(_)) if !senders_look && validating => (DaneState::None, Vec::new()),
-        Err(DnsError::Failed(e)) => (DaneState::LookupFailed(e), Vec::new()),
+        Err(DnsError::Failed(e)) => (
+            failed_tlsa(e, mx_dnssec, address_dnssec, implicit, validating),
+            Vec::new(),
+        ),
         Ok(Checked { records, .. }) if records.is_empty() => (DaneState::None, Vec::new()),
         Ok(c) => (
             dane_state(&c, mx_dnssec, address_dnssec, implicit, validating),
@@ -742,6 +767,37 @@ mod tests {
         assert_eq!(
             dane_state(&checked(Dnssec::Secure, 1), Secure, Secure, false, true),
             DaneState::Unusable
+        );
+    }
+
+    #[test]
+    fn failed_tlsa_lookups() {
+        use DnssecState::{Insecure, NotChecked, Secure};
+        let e = || "SERVFAIL".to_owned();
+        // A resolver that cannot validate: unknown, so no finding.
+        assert_eq!(
+            failed_tlsa(e(), Secure, Secure, false, false),
+            DaneState::NotChecked
+        );
+        assert_eq!(
+            failed_tlsa(e(), NotChecked, Secure, false, true),
+            DaneState::NotChecked
+        );
+        assert_eq!(
+            failed_tlsa(e(), Secure, NotChecked, true, true),
+            DaneState::NotChecked
+        );
+        // Unsigned: senders never look, so the failure changes nothing.
+        assert_eq!(failed_tlsa(e(), Insecure, Insecure, false, true), DaneState::None);
+        assert_eq!(failed_tlsa(e(), Insecure, Secure, false, true), DaneState::None);
+        // Signed all the way: senders look and would fail.
+        assert_eq!(
+            failed_tlsa(e(), Secure, Secure, false, true),
+            DaneState::LookupFailed("SERVFAIL".into())
+        );
+        assert_eq!(
+            failed_tlsa(e(), NotChecked, Secure, true, true),
+            DaneState::LookupFailed("SERVFAIL".into())
         );
     }
 
