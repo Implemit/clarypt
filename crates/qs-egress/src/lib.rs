@@ -210,15 +210,21 @@ impl HttpClient {
             .dns_resolver(Arc::new(PinnedResolver {
                 policy: Arc::clone(&policy),
             }))
-            .redirect(reqwest::redirect::Policy::custom(move |attempt| {
-                if attempt.previous().len() >= max_redirects {
-                    return attempt.error(EgressError::TooManyRedirects);
-                }
-                match check_url(&redirect_policy, attempt.url()) {
-                    Ok(()) => attempt.follow(),
-                    Err(e) => attempt.error(e),
-                }
-            }))
+            // With no redirects allowed, a 3xx comes back as the response so the
+            // caller can see it (HSTS on a redirect, MTA-STS refusing one).
+            .redirect(if max_redirects == 0 {
+                reqwest::redirect::Policy::none()
+            } else {
+                reqwest::redirect::Policy::custom(move |attempt| {
+                    if attempt.previous().len() >= max_redirects {
+                        return attempt.error(EgressError::TooManyRedirects);
+                    }
+                    match check_url(&redirect_policy, attempt.url()) {
+                        Ok(()) => attempt.follow(),
+                        Err(e) => attempt.error(e),
+                    }
+                })
+            })
             .connect_timeout(policy.connect_timeout)
             .timeout(policy.request_timeout)
             .user_agent(concat!(
@@ -245,6 +251,24 @@ impl HttpClient {
         Ok((r.status, r.body))
     }
 
+    /// GET a URL and keep only the status and headers. The body is never read,
+    /// so its size does not matter.
+    pub async fn fetch_headers(&self, url: &str) -> Result<Response, EgressError> {
+        let url = Url::parse(url).map_err(|_| EgressError::NoHost)?;
+        check_url(&self.policy, &url)?;
+        let resp = self.inner.get(url).send().await?;
+        let headers = resp.headers().clone();
+        Ok(Response {
+            status: resp.status(),
+            content_type: headers
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned),
+            headers,
+            body: Vec::new(),
+        })
+    }
+
     /// GET with the status, the media type and at most `policy.max_body_bytes` of the body.
     pub async fn fetch(&self, url: &str, headers: &[(&'static str, &str)]) -> Result<Response, EgressError> {
         let url = Url::parse(url).map_err(|_| EgressError::NoHost)?;
@@ -255,8 +279,8 @@ impl HttpClient {
         }
         let mut resp = req.send().await?;
         let status = resp.status();
-        let content_type = resp
-            .headers()
+        let headers = resp.headers().clone();
+        let content_type = headers
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
@@ -271,6 +295,7 @@ impl HttpClient {
         Ok(Response {
             status,
             content_type,
+            headers,
             body,
         })
     }
@@ -282,6 +307,7 @@ pub struct Response {
     pub status: reqwest::StatusCode,
     /// The `Content-Type` header as sent.
     pub content_type: Option<String>,
+    pub headers: reqwest::header::HeaderMap,
     pub body: Vec<u8>,
 }
 
@@ -382,6 +408,44 @@ mod tests {
         assert!(
             matches!(EgressError::forbidden_in(&e), Some(EgressError::Forbidden { .. })),
             "{e:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn no_redirects_returns_the_redirect_with_its_headers() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let Ok(listener) = tokio::net::TcpListener::bind("127.0.0.1:0").await else {
+            panic!("bind failed");
+        };
+        let Ok(addr) = listener.local_addr() else {
+            panic!("no local addr");
+        };
+        let server = tokio::spawn(async move {
+            if let Ok((mut s, _)) = listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf).await;
+                let _ = s
+                    .write_all(b"HTTP/1.1 301 Moved Permanently\r\nLocation: http://169.254.169.254/\r\nStrict-Transport-Security: max-age=63072000\r\nContent-Length: 0\r\n\r\n")
+                    .await;
+            }
+        });
+        let mut policy = Policy::internet();
+        policy.max_redirects = 0;
+        policy.test_allow = vec!["127.0.0.1/32".parse().unwrap_or_else(|_| panic!("cidr"))];
+        let Ok(c) = HttpClient::new(policy) else {
+            panic!("client build failed");
+        };
+        let r = c.fetch(&format!("http://{addr}/"), &[]).await;
+        server.abort();
+        let Ok(r) = r else {
+            panic!("expected the redirect itself, got {r:?}");
+        };
+        assert_eq!(r.status.as_u16(), 301);
+        assert_eq!(
+            r.headers
+                .get("strict-transport-security")
+                .and_then(|v| v.to_str().ok()),
+            Some("max-age=63072000")
         );
     }
 

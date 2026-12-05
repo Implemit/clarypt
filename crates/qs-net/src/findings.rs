@@ -11,7 +11,13 @@ use qshift_core::{CipherSuite, EvidenceState, FindingClass, Kex, QuantumStatus, 
 use qshift_tls::KeyExchangeParams;
 use serde::Serialize;
 
+use crate::dnssec::{
+    DnssecPosture, ZoneState, active_keys, digest_retired, quantum_key, retired_algorithm, small_rsa,
+};
+use crate::http::{HSTS_MIN_MAX_AGE, HstsCheck, HstsResult, age_text};
 use crate::mail::{DaneState, MailPosture, PolicyState, StsMode};
+use crate::oidc::{JwkView, OidcPosture};
+use crate::saml::{SamlKey, SamlMetadata, xmldsig_retired};
 use crate::scan::TlsReport;
 use crate::ssh::SshServer;
 use crate::ssh_confirm::KexEvidence;
@@ -728,6 +734,377 @@ pub fn mail_findings(p: &MailPosture) -> Vec<Finding> {
     out
 }
 
+/// Findings for one host's HSTS header. Nothing when it was not checked.
+pub fn hsts_findings(h: &HstsCheck) -> Vec<Finding> {
+    const SET: &str = "Send Strict-Transport-Security: max-age=31536000; includeSubDomains on every HTTPS response, once every subdomain serves HTTPS.";
+    let item = |extra: &str| vec![format!("{} {extra}", h.url).trim_end().to_owned()];
+    match &h.result {
+        HstsResult::NotChecked { .. } => Vec::new(),
+        HstsResult::Missing => vec![finding(
+            "http.hsts.missing",
+            Severity::Low,
+            FixNow,
+            Completed,
+            "HSTS is not set",
+            item(""),
+            SET,
+        )],
+        HstsResult::Off => vec![finding(
+            "http.hsts.missing",
+            Severity::Low,
+            FixNow,
+            Completed,
+            "HSTS is turned off (max-age=0)",
+            item(""),
+            SET,
+        )],
+        HstsResult::Invalid { reason } => vec![finding(
+            "http.hsts.invalid",
+            Severity::Low,
+            FixNow,
+            Completed,
+            "Browsers ignore the HSTS header",
+            item(&format!("({reason})")),
+            "Send one Strict-Transport-Security header with a numeric max-age and each directive once.",
+        )],
+        HstsResult::Set { policy } if policy.max_age < HSTS_MIN_MAX_AGE => vec![finding(
+            "http.hsts.short-max-age",
+            Severity::Low,
+            FixNow,
+            Completed,
+            "HSTS max-age is under one year",
+            item(&format!(
+                "(max-age={}, {})",
+                policy.max_age,
+                age_text(policy.max_age)
+            )),
+            "Raise max-age to at least 31536000 (one year).",
+        )],
+        HstsResult::Set { .. } => Vec::new(),
+    }
+}
+
+/// Findings for the zone holding a domain. Algorithm and key findings rest on
+/// the published records, so they stand even when validation was not checked.
+pub fn dnssec_findings(p: &DnssecPosture) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let zone = p.zone.clone().unwrap_or_else(|| p.domain.clone());
+    let key = |k: &crate::dnssec::KeyView| {
+        let bits = k.bits.map(|b| format!(", {b} bits")).unwrap_or_default();
+        format!(
+            "{zone} {} {}: {} ({}){bits}",
+            k.role, k.key_tag, k.algorithm_name, k.algorithm
+        )
+    };
+    match &p.state {
+        ZoneState::Bogus { reason } => out.push(finding(
+            "dns.dnssec.bogus",
+            Severity::High,
+            FixNow,
+            Completed,
+            "DNSSEC validation fails for the zone",
+            vec![format!("{zone}: {reason}")],
+            "Make the DS record at the registrar match a published KSK, or re-sign the zone. Validating resolvers answer SERVFAIL for every name in it until then.",
+        )),
+        ZoneState::NoDs => out.push(finding(
+            "dns.dnssec.no-ds",
+            Severity::Medium,
+            FixNow,
+            Completed,
+            "The zone is signed but the parent has no DS record",
+            vec![zone.clone()],
+            "Publish a SHA-256 DS record for the KSK at the registrar.",
+        )),
+        ZoneState::Unsigned => out.push(finding(
+            "dns.dnssec.unsigned",
+            Severity::Info,
+            FixNow,
+            Completed,
+            "The zone is not signed with DNSSEC",
+            vec![zone.clone()],
+            "Sign the zone with algorithm 13 (ECDSAP256SHA256) and publish its DS record at the registrar.",
+        )),
+        ZoneState::Validated | ZoneState::NotChecked { .. } => {}
+    }
+    let retired: Vec<String> = active_keys(p).filter(|k| retired_algorithm(k)).map(key).collect();
+    if !retired.is_empty() {
+        out.push(finding(
+            "dns.dnssec.weak-algorithm",
+            Severity::Medium,
+            FixNow,
+            Offered,
+            "DNSSEC keys use a retired algorithm",
+            retired,
+            "Roll the zone to algorithm 13 (ECDSAP256SHA256) or 15 (ED25519). Validators are dropping SHA-1, and then treat the zone as unsigned.",
+        ));
+    }
+    let small: Vec<String> = active_keys(p).filter(|k| small_rsa(k)).map(key).collect();
+    if !small.is_empty() {
+        out.push(finding(
+            "dns.dnssec.small-key",
+            Severity::Medium,
+            FixNow,
+            Offered,
+            "DNSSEC RSA keys under 2048 bits",
+            small,
+            "Use RSA keys of at least 2048 bits, or roll to algorithm 13 (ECDSAP256SHA256).",
+        ));
+    }
+    let weak_ds: Vec<String> =
+        p.ds.iter()
+            .filter(|d| digest_retired(d.digest_type))
+            .map(|d| format!("{zone} DS {}: {}", d.key_tag, d.digest_name))
+            .collect();
+    if !weak_ds.is_empty() {
+        out.push(finding(
+            "dns.dnssec.weak-digest",
+            Severity::Low,
+            FixNow,
+            Offered,
+            "DS records use a retired digest",
+            weak_ds,
+            "Publish a SHA-256 DS record at the registrar and remove the SHA-1 or GOST one.",
+        ));
+    }
+    let mut quantum: Vec<String> = Vec::new();
+    for k in active_keys(p).filter(|k| quantum_key(k)) {
+        let item = format!("{} ({})", k.algorithm_name, k.algorithm);
+        if !quantum.contains(&item) {
+            quantum.push(item);
+        }
+    }
+    if !quantum.is_empty() {
+        out.push(finding(
+            "dns.dnssec.quantum-vulnerable",
+            Severity::Low,
+            EcosystemBlocked,
+            Offered,
+            "DNSSEC signatures can be broken by a quantum computer",
+            quantum,
+            "Track only. No post-quantum DNSSEC algorithm is standardised yet.",
+        ));
+    }
+    out
+}
+
+/// Findings for an OpenID provider's discovery document and published keys.
+/// Keys are evidence of publication only: which one signs tokens is unknown.
+pub fn oidc_findings(p: &OidcPosture, now: i64) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let leaked: Vec<String> = p
+        .keys
+        .iter()
+        .filter(|k| !k.private_members.is_empty())
+        .map(|k| format!("{} (has {})", k.label(), k.private_members.join(", ")))
+        .collect();
+    if !leaked.is_empty() {
+        out.push(finding(
+            "oidc.jwks.private-key",
+            Severity::Critical,
+            FixNow,
+            Offered,
+            "The JWKS publishes private or secret key material",
+            leaked,
+            "Remove these keys from the JWKS now and replace them. Anyone who fetched them can sign tokens. Publish public members only.",
+        ));
+    }
+    let small: Vec<String> = p
+        .keys
+        .iter()
+        .filter(|k| k.kty == "RSA" && k.bits.is_some_and(|b| b < 2048))
+        .map(JwkView::label)
+        .collect();
+    if !small.is_empty() {
+        out.push(finding(
+            "oidc.jwks.weak-key",
+            Severity::High,
+            FixNow,
+            Offered,
+            "Published RSA keys under 2048 bits",
+            small,
+            "Replace them with RSA-2048 or larger, or with P-256 keys, and roll clients over.",
+        ));
+    }
+    if let Some(d) = &p.discovery
+        && d.id_token_signing_alg_values_supported
+            .iter()
+            .any(|a| a == "none")
+    {
+        out.push(finding(
+            "oidc.alg.none",
+            Severity::Medium,
+            FixNow,
+            Offered,
+            "The provider lists unsigned ID tokens (alg none)",
+            vec![p.discovery_url.clone().unwrap_or_default()],
+            "Remove none from id_token_signing_alg_values_supported.",
+        ));
+    }
+    if let Some((asked, said)) = p.issuer_mismatch() {
+        out.push(finding(
+            "oidc.issuer-mismatch",
+            Severity::Medium,
+            FixNow,
+            Offered,
+            "The discovery document names a different issuer",
+            vec![format!("asked for {asked}, the document says {said}")],
+            "Serve each issuer's discovery document at its own URL with that exact issuer value. Clients reject a mismatch.",
+        ));
+    }
+    if let Some(uri) = p.jwks_uri.as_deref().filter(|u| u.starts_with("http://")) {
+        out.push(finding(
+            "oidc.jwks.plain-http",
+            Severity::High,
+            FixNow,
+            Offered,
+            "The JWKS is served over plain HTTP",
+            vec![uri.to_owned()],
+            "Serve the JWKS over HTTPS and update jwks_uri. Over HTTP an attacker can swap in their own keys.",
+        ));
+    }
+    let expired: Vec<String> = p
+        .keys
+        .iter()
+        .filter_map(|k| {
+            let c = k.cert.as_ref()?;
+            (c.not_after < now).then(|| {
+                format!(
+                    "{} (certificate expired {})",
+                    k.label(),
+                    crate::cbom::rfc3339(c.not_after)
+                )
+            })
+        })
+        .collect();
+    if !expired.is_empty() {
+        out.push(finding(
+            "oidc.jwks.cert-expired",
+            Severity::Low,
+            FixNow,
+            Offered,
+            "Published keys carry expired certificates",
+            expired,
+            "Remove retired keys from the JWKS, or reissue their certificates.",
+        ));
+    }
+    let quantum: Vec<String> = p
+        .keys
+        .iter()
+        .filter(|k| k.status == QuantumStatus::QuantumVulnerable)
+        .map(JwkView::label)
+        .collect();
+    if !quantum.is_empty() {
+        out.push(finding(
+            "oidc.jwks.quantum-vulnerable",
+            Severity::Low,
+            EcosystemBlocked,
+            Offered,
+            "Published token keys can be broken by a quantum computer",
+            quantum,
+            "Track only. Plan ML-DSA keys once the provider and its clients support them.",
+        ));
+    }
+    out
+}
+
+/// Findings for one SAML metadata document. Keys are evidence of publication
+/// only: which one signs assertions is unknown.
+pub fn saml_findings(m: &SamlMetadata, now: i64) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let broken: Vec<String> = m
+        .keys
+        .iter()
+        .filter(|k| k.status == QuantumStatus::ClassicallyBroken)
+        .map(SamlKey::label)
+        .collect();
+    if !broken.is_empty() {
+        out.push(finding(
+            "saml.cert.weak-key",
+            Severity::High,
+            FixNow,
+            Offered,
+            "Published SAML keys that can be broken today",
+            broken,
+            "Replace them with RSA-2048 or larger, or P-256 keys. Publish the new certificate next to the old one before switching.",
+        ));
+    }
+    let weak: Vec<String> = m
+        .signature_methods
+        .iter()
+        .chain(&m.digest_methods)
+        .filter(|a| xmldsig_retired(a))
+        .cloned()
+        .collect();
+    if !weak.is_empty() {
+        out.push(finding(
+            "saml.metadata.weak-signature",
+            Severity::Medium,
+            FixNow,
+            Offered,
+            "The metadata is signed with SHA-1",
+            weak,
+            "Sign the metadata with rsa-sha256 and a SHA-256 digest.",
+        ));
+    }
+    if let Some(t) = m.valid_until.filter(|t| *t < now) {
+        out.push(finding(
+            "saml.metadata.expired",
+            Severity::Medium,
+            FixNow,
+            Offered,
+            "The metadata has passed its validUntil date",
+            vec![format!("validUntil {}", crate::cbom::rfc3339(t))],
+            "Publish metadata with a validUntil date in the future and refresh it before that date. Consumers that honour validUntil refuse it.",
+        ));
+    }
+    let expired: Vec<String> = m
+        .keys
+        .iter()
+        .filter(|k| k.not_after < now)
+        .map(|k| format!("{} (expired {})", k.label(), crate::cbom::rfc3339(k.not_after)))
+        .collect();
+    if !expired.is_empty() {
+        out.push(finding(
+            "saml.cert.expired",
+            Severity::Low,
+            FixNow,
+            Offered,
+            "Published SAML certificates have expired",
+            expired,
+            "Publish a new certificate next to the old one, switch signing to it, then remove the old one.",
+        ));
+    }
+    if !m.unreadable.is_empty() {
+        out.push(finding(
+            "saml.cert.unreadable",
+            Severity::Low,
+            FixNow,
+            Offered,
+            "Certificates in the metadata do not parse",
+            m.unreadable.clone(),
+            "Publish each certificate as base64 DER in ds:X509Certificate.",
+        ));
+    }
+    let quantum: Vec<String> = m
+        .keys
+        .iter()
+        .filter(|k| k.status == QuantumStatus::QuantumVulnerable)
+        .map(SamlKey::label)
+        .collect();
+    if !quantum.is_empty() {
+        out.push(finding(
+            "saml.keys.quantum-vulnerable",
+            Severity::Low,
+            EcosystemBlocked,
+            Offered,
+            "Published SAML keys can be broken by a quantum computer",
+            quantum,
+            "Track only. XML signatures have no standard post-quantum algorithm yet.",
+        ));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -982,6 +1359,290 @@ mod tests {
         }
         let expired = report(vec![chain("a", TrustOutcome::Expired)], None, 443);
         assert_eq!(controls(&expired), vec![("tls.cert.expired", Severity::High, 1)]);
+    }
+
+    mod dnssec {
+        use super::super::dnssec_findings;
+        use crate::dnssec::*;
+
+        fn key(role: &'static str, tag: u16, algorithm: u8, bits: Option<u32>) -> KeyView {
+            KeyView {
+                role,
+                key_tag: tag,
+                algorithm,
+                algorithm_name: algorithm_name(algorithm),
+                bits,
+                revoked: false,
+            }
+        }
+
+        fn posture(state: ZoneState, keys: Vec<KeyView>, ds: &[(u8, u8)]) -> DnssecPosture {
+            DnssecPosture {
+                domain: "example.com".into(),
+                zone: Some("example.com".into()),
+                state,
+                keys,
+                ds: ds
+                    .iter()
+                    .map(|(a, d)| DsView {
+                        key_tag: 1,
+                        algorithm: *a,
+                        algorithm_name: algorithm_name(*a),
+                        digest_type: *d,
+                        digest_name: digest_name(*d),
+                    })
+                    .collect(),
+                errors: Vec::new(),
+            }
+        }
+
+        fn controls(p: &DnssecPosture) -> Vec<&'static str> {
+            dnssec_findings(p).iter().map(|f| f.control).collect()
+        }
+
+        #[test]
+        fn modern_signed_zone_is_track_only() {
+            let p = posture(
+                ZoneState::Validated,
+                vec![key("KSK", 1, 13, None), key("ZSK", 2, 13, None)],
+                &[(13, 2)],
+            );
+            assert_eq!(controls(&p), ["dns.dnssec.quantum-vulnerable"]);
+            assert_eq!(dnssec_findings(&p)[0].items, ["ECDSAP256SHA256 (13)"]);
+        }
+
+        #[test]
+        fn legacy_zone_lists_each_problem() {
+            let p = posture(
+                ZoneState::Validated,
+                vec![key("KSK", 1, 5, Some(2048)), key("ZSK", 2, 8, Some(1024))],
+                &[(5, 1), (5, 2)],
+            );
+            assert_eq!(
+                controls(&p),
+                [
+                    "dns.dnssec.weak-algorithm",
+                    "dns.dnssec.small-key",
+                    "dns.dnssec.weak-digest",
+                    "dns.dnssec.quantum-vulnerable"
+                ]
+            );
+            let f = dnssec_findings(&p);
+            assert_eq!(f[0].items, ["example.com KSK 1: RSASHA1 (5), 2048 bits"]);
+            assert_eq!(f[1].items, ["example.com ZSK 2: RSASHA256 (8), 1024 bits"]);
+        }
+
+        #[test]
+        fn revoked_keys_do_not_count() {
+            let mut old = key("KSK", 9, 5, Some(1024));
+            old.revoked = true;
+            let p = posture(
+                ZoneState::Validated,
+                vec![old, key("KSK", 1, 13, None)],
+                &[(13, 2)],
+            );
+            assert_eq!(controls(&p), ["dns.dnssec.quantum-vulnerable"]);
+        }
+
+        #[test]
+        fn states_map_to_controls() {
+            assert_eq!(
+                controls(&posture(ZoneState::Unsigned, vec![], &[])),
+                ["dns.dnssec.unsigned"]
+            );
+            assert_eq!(
+                controls(&posture(ZoneState::NoDs, vec![key("KSK", 1, 15, None)], &[]))[0],
+                "dns.dnssec.no-ds"
+            );
+            let bogus = posture(
+                ZoneState::Bogus { reason: "x".into() },
+                vec![key("KSK", 1, 13, None)],
+                &[(13, 2)],
+            );
+            assert_eq!(controls(&bogus)[0], "dns.dnssec.bogus");
+            let unknown = posture(ZoneState::NotChecked { reason: "x".into() }, vec![], &[]);
+            assert!(controls(&unknown).is_empty());
+            assert!(!unknown.assessed());
+        }
+    }
+
+    mod oidc {
+        use super::super::oidc_findings;
+        use crate::oidc::*;
+
+        fn posture(jwks: &str, algs: &[&str]) -> OidcPosture {
+            OidcPosture {
+                issuer: Some("https://id.example.com".into()),
+                discovery_url: Some(discovery_url("https://id.example.com")),
+                discovery: Some(Discovery {
+                    issuer: Some("https://id.example.com".into()),
+                    jwks_uri: Some("https://id.example.com/keys".into()),
+                    id_token_signing_alg_values_supported: algs.iter().map(|a| (*a).to_owned()).collect(),
+                }),
+                jwks_uri: Some("https://id.example.com/keys".into()),
+                jwks_read: true,
+                keys: parse_jwks(jwks.as_bytes()).unwrap_or_else(|e| panic!("{e}")),
+                errors: Vec::new(),
+            }
+        }
+
+        fn controls(p: &OidcPosture) -> Vec<&'static str> {
+            oidc_findings(p, 0).iter().map(|f| f.control).collect()
+        }
+
+        #[test]
+        fn ordinary_provider_is_track_only() {
+            let p = posture(
+                r#"{"keys":[{"kty":"EC","crv":"P-256","kid":"a","use":"sig"}]}"#,
+                &["ES256"],
+            );
+            assert_eq!(controls(&p), ["oidc.jwks.quantum-vulnerable"]);
+            assert_eq!(oidc_findings(&p, 0)[0].items, ["kid a: EC P-256 (signing)"]);
+        }
+
+        #[test]
+        fn each_problem_has_its_control() {
+            // A 1024-bit modulus: 128 bytes of 0xff.
+            let n = "_".repeat(170) + "w";
+            let p = posture(
+                &format!(r#"{{"keys":[{{"kty":"RSA","kid":"old","n":"{n}","e":"AQAB","d":"x"}}]}}"#),
+                &["RS256", "none"],
+            );
+            assert_eq!(
+                controls(&p),
+                [
+                    "oidc.jwks.private-key",
+                    "oidc.jwks.weak-key",
+                    "oidc.alg.none",
+                    "oidc.jwks.quantum-vulnerable"
+                ]
+            );
+        }
+
+        #[test]
+        fn ml_dsa_keys_are_not_quantum_findings() {
+            let p = posture(
+                r#"{"keys":[{"kty":"AKP","alg":"ML-DSA-65","pub":"a"}]}"#,
+                &["ML-DSA-65"],
+            );
+            assert!(controls(&p).is_empty());
+        }
+    }
+
+    mod saml {
+        use super::super::saml_findings;
+        use crate::saml::*;
+        use qshift_core::QuantumStatus;
+
+        fn key(status: QuantumStatus, algorithm: &str, not_after: i64) -> SamlKey {
+            SamlKey {
+                entity_id: "https://idp.example.test".into(),
+                role: "IDPSSODescriptor".into(),
+                purpose: "signing".into(),
+                subject: "CN=idp".into(),
+                algorithm: algorithm.into(),
+                bits: None,
+                status,
+                not_after,
+                sha256: String::new(),
+                active_use: "unknown",
+            }
+        }
+
+        fn controls(m: &SamlMetadata, now: i64) -> Vec<&'static str> {
+            saml_findings(m, now).iter().map(|f| f.control).collect()
+        }
+
+        #[test]
+        fn current_metadata_is_track_only() {
+            let m = SamlMetadata {
+                keys: vec![key(QuantumStatus::QuantumVulnerable, "RSA-2048", 2_000_000_000)],
+                signature_methods: vec!["http://www.w3.org/2001/04/xmldsig-more#rsa-sha256".into()],
+                valid_until: Some(2_000_000_000),
+                ..SamlMetadata::default()
+            };
+            assert_eq!(controls(&m, 1_800_000_000), ["saml.keys.quantum-vulnerable"]);
+        }
+
+        #[test]
+        fn each_problem_has_its_control() {
+            let m = SamlMetadata {
+                keys: vec![key(QuantumStatus::ClassicallyBroken, "RSA-1024", 1)],
+                signature_methods: vec!["http://www.w3.org/2000/09/xmldsig#rsa-sha1".into()],
+                digest_methods: vec!["http://www.w3.org/2000/09/xmldsig#sha1".into()],
+                valid_until: Some(5),
+                unreadable: vec!["x: the certificate is not base64".into()],
+                ..SamlMetadata::default()
+            };
+            assert_eq!(
+                controls(&m, 10),
+                [
+                    "saml.cert.weak-key",
+                    "saml.metadata.weak-signature",
+                    "saml.metadata.expired",
+                    "saml.cert.expired",
+                    "saml.cert.unreadable"
+                ]
+            );
+        }
+    }
+
+    mod hsts {
+        use super::super::hsts_findings;
+        use crate::http::*;
+
+        fn check(result: HstsResult) -> HstsCheck {
+            HstsCheck {
+                host: "example.com".into(),
+                url: "https://example.com/".into(),
+                status: Some(200),
+                header: None,
+                result,
+            }
+        }
+
+        fn controls(result: HstsResult) -> Vec<&'static str> {
+            hsts_findings(&check(result)).iter().map(|f| f.control).collect()
+        }
+
+        fn set(max_age: u64) -> HstsResult {
+            HstsResult::Set {
+                policy: HstsPolicy {
+                    max_age,
+                    include_subdomains: true,
+                    preload: false,
+                },
+            }
+        }
+
+        #[test]
+        fn each_state_maps_to_its_control() {
+            assert_eq!(controls(HstsResult::Missing), ["http.hsts.missing"]);
+            assert_eq!(controls(HstsResult::Off), ["http.hsts.missing"]);
+            assert_eq!(
+                controls(HstsResult::Invalid {
+                    reason: "max-age is missing".into()
+                }),
+                ["http.hsts.invalid"]
+            );
+            assert_eq!(controls(set(86_400)), ["http.hsts.short-max-age"]);
+            assert!(controls(set(HSTS_MIN_MAX_AGE)).is_empty());
+        }
+
+        #[test]
+        fn not_checked_is_never_a_finding_or_a_pass() {
+            let c = check(HstsResult::NotChecked {
+                reason: "timed out".into(),
+            });
+            assert!(hsts_findings(&c).is_empty());
+            assert!(!matches!(c.result, HstsResult::Set { .. }));
+        }
+
+        #[test]
+        fn short_max_age_names_the_value() {
+            let f = hsts_findings(&check(set(300)));
+            assert_eq!(f[0].items, ["https://example.com/ (max-age=300, 300 seconds)"]);
+        }
     }
 
     mod mail {

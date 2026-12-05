@@ -8,8 +8,8 @@ use qshift_core::{EvidenceState, FindingClass, Severity, TlsVersion};
 use qshift_egress::Policy;
 use qshift_net::findings::sort;
 use qshift_net::{
-    Finding, KexEvidence, SshServer, TlsOptions, TlsReport, confirm_ssh, legs_findings, probe_ssh,
-    scan_tls_legs, ssh_findings,
+    Finding, HstsCheck, HstsResult, KexEvidence, SshServer, TlsOptions, TlsReport, check_hsts, confirm_ssh,
+    hsts_findings, legs_findings, probe_ssh, scan_tls_legs, ssh_findings,
 };
 use qshift_tls::{Starttls, TrustOutcome, VersionSupport};
 use serde::Serialize;
@@ -33,6 +33,52 @@ enum Command {
     Discover(DiscoverArgs),
     /// Check a domain's inbound mail transport policy: MTA-STS, TLS-RPT and DANE.
     Mail(MailArgs),
+    /// Check the DNSSEC algorithms, keys and DS records of a domain's zone.
+    Dnssec(DomainArgs),
+    /// Check an OpenID provider's discovery document and published signing keys.
+    Oidc(OidcArgs),
+    /// Check the keys, signature and expiry of a SAML metadata document.
+    Saml(SamlArgs),
+}
+
+#[derive(clap::Args, Debug)]
+struct SamlArgs {
+    /// Metadata URL, e.g. https://idp.example.com/metadata
+    url: String,
+    /// Print the result as JSON.
+    #[arg(long)]
+    json: bool,
+    /// Exit with code 1 when a fix-now finding is at or above this level.
+    #[arg(long, value_enum, value_name = "LEVEL")]
+    fail_on: Option<Level>,
+}
+
+#[derive(clap::Args, Debug)]
+struct OidcArgs {
+    /// Issuer URL, e.g. https://accounts.google.com
+    #[arg(required_unless_present = "jwks")]
+    issuer: Option<String>,
+    /// Read this JWKS URL instead of the one discovery names.
+    #[arg(long, value_name = "URL")]
+    jwks: Option<String>,
+    /// Print the result as JSON.
+    #[arg(long)]
+    json: bool,
+    /// Exit with code 1 when a fix-now finding is at or above this level.
+    #[arg(long, value_enum, value_name = "LEVEL")]
+    fail_on: Option<Level>,
+}
+
+#[derive(clap::Args, Debug)]
+struct DomainArgs {
+    /// Domain name, e.g. example.com
+    domain: String,
+    /// Print the result as JSON.
+    #[arg(long)]
+    json: bool,
+    /// Exit with code 1 when a fix-now finding is at or above this level.
+    #[arg(long, value_enum, value_name = "LEVEL")]
+    fail_on: Option<Level>,
 }
 
 #[derive(clap::Args, Debug)]
@@ -141,6 +187,9 @@ impl From<Level> for Severity {
 struct Output<'a> {
     /// One report per address family scanned.
     tls: &'a [TlsReport],
+    /// Read once per host on HTTPS (port 443, no STARTTLS).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hsts: Option<&'a HstsCheck>,
     ssh: Option<&'a SshServer>,
     ssh_kex: &'a [KexEvidence],
     ssh_error: Option<String>,
@@ -160,6 +209,9 @@ fn main() -> ExitCode {
         Command::Scan(args) => rt.block_on(scan(args)),
         Command::Discover(args) => rt.block_on(discover(args)),
         Command::Mail(args) => rt.block_on(mail(args)),
+        Command::Dnssec(args) => rt.block_on(dnssec(args)),
+        Command::Oidc(args) => rt.block_on(oidc(args)),
+        Command::Saml(args) => rt.block_on(saml(args)),
     }
 }
 
@@ -169,6 +221,269 @@ struct MailOutput<'a> {
     /// TLS on port 25, per MX host, when scanned.
     tls: &'a [TlsReport],
     findings: &'a [Finding],
+}
+
+/// Exit 1 when a fix-now finding is at or above `fail_on`, else 0. Callers
+/// return 2 first when nothing was assessed.
+fn exit_code(fail_on: Option<Level>, findings: &[Finding]) -> ExitCode {
+    if let Some(level) = fail_on {
+        let min = Severity::from(level);
+        if findings
+            .iter()
+            .any(|f| f.class == FindingClass::FixNow && f.severity >= min)
+        {
+            return ExitCode::from(1);
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn print_json<T: Serialize>(value: &T) -> bool {
+    match serde_json::to_string_pretty(value) {
+        Ok(s) => {
+            println!("{s}");
+            true
+        }
+        Err(e) => {
+            eprintln!("Could not write JSON: {e}");
+            false
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct DnssecOutput<'a> {
+    #[serde(flatten)]
+    posture: &'a qshift_net::dnssec::DnssecPosture,
+    findings: &'a [Finding],
+}
+
+async fn dnssec(args: DomainArgs) -> ExitCode {
+    let p = qshift_net::dnssec::dnssec_posture(&args.domain).await;
+    let mut findings = qshift_net::dnssec_findings(&p);
+    sort(&mut findings);
+    let assessed = p.assessed();
+    if args.json {
+        if !print_json(&DnssecOutput {
+            posture: &p,
+            findings: &findings,
+        }) {
+            return ExitCode::from(2);
+        }
+    } else {
+        print_dnssec(&p);
+        if assessed {
+            print_findings(&findings);
+        } else {
+            println!("Nothing was assessed, so there are no results.");
+        }
+    }
+    if !assessed {
+        return ExitCode::from(2);
+    }
+    exit_code(args.fail_on, &findings)
+}
+
+fn print_dnssec(p: &qshift_net::dnssec::DnssecPosture) {
+    use qshift_net::dnssec::ZoneState;
+    let zone = p.zone.as_deref().unwrap_or("not found");
+    println!("{}  zone {zone}", p.domain);
+    let state = match &p.state {
+        ZoneState::Validated => "signed, validates".to_owned(),
+        ZoneState::NoDs => "signed, no DS record at the parent".to_owned(),
+        ZoneState::Unsigned => "not signed".to_owned(),
+        ZoneState::Bogus { reason } => format!("fails validation: {reason}"),
+        ZoneState::NotChecked { reason } => format!("not checked: {reason}"),
+    };
+    println!("  {:<14}{state}", "DNSSEC");
+    for k in &p.keys {
+        let bits = k.bits.map(|b| format!(", {b} bits")).unwrap_or_default();
+        let revoked = if k.revoked { ", revoked" } else { "" };
+        println!(
+            "  {:<14}{} {}: {} ({}){bits}{revoked}",
+            "Key", k.role, k.key_tag, k.algorithm_name, k.algorithm
+        );
+    }
+    for d in &p.ds {
+        println!(
+            "  {:<14}{}: {} ({}), {}",
+            "DS", d.key_tag, d.algorithm_name, d.algorithm, d.digest_name
+        );
+    }
+    for e in &p.errors {
+        println!("  {:<14}{e}", "Error");
+    }
+    println!();
+}
+
+#[derive(Serialize)]
+struct OidcOutput<'a> {
+    #[serde(flatten)]
+    posture: &'a qshift_net::oidc::OidcPosture,
+    findings: &'a [Finding],
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
+}
+
+async fn oidc(args: OidcArgs) -> ExitCode {
+    use qshift_net::oidc::normalise_url;
+    let issuer = match args.issuer.as_deref().map(normalise_url).transpose() {
+        Ok(i) => i,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(2);
+        }
+    };
+    let jwks = match args.jwks.as_deref().map(normalise_url).transpose() {
+        Ok(j) => j,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(2);
+        }
+    };
+    let p = qshift_net::oidc::oidc_posture(&Policy::internet(), issuer.as_deref(), jwks.as_deref()).await;
+    let mut findings = qshift_net::oidc_findings(&p, unix_now());
+    sort(&mut findings);
+    let assessed = p.assessed();
+    if args.json {
+        if !print_json(&OidcOutput {
+            posture: &p,
+            findings: &findings,
+        }) {
+            return ExitCode::from(2);
+        }
+    } else {
+        print_oidc(&p);
+        if assessed {
+            print_findings(&findings);
+        } else {
+            println!("Nothing was assessed, so there are no results.");
+        }
+    }
+    if !assessed {
+        return ExitCode::from(2);
+    }
+    exit_code(args.fail_on, &findings)
+}
+
+fn print_oidc(p: &qshift_net::oidc::OidcPosture) {
+    if let Some(issuer) = &p.issuer {
+        println!("{issuer}");
+    }
+    if let Some(d) = &p.discovery {
+        if let Some(i) = &d.issuer {
+            println!("  {:<14}{i}", "Issuer");
+        }
+        if !d.id_token_signing_alg_values_supported.is_empty() {
+            println!(
+                "  {:<14}{}",
+                "ID token algs",
+                d.id_token_signing_alg_values_supported.join(", ")
+            );
+        }
+    }
+    if let Some(uri) = &p.jwks_uri {
+        println!("  {:<14}{uri}", "JWKS");
+    }
+    if p.jwks_read {
+        // Publication is all that shows from outside.
+        println!("  {:<14}{} published, active use unknown", "Keys", p.keys.len());
+        for k in &p.keys {
+            let alg = k.alg.as_deref().map(|a| format!(", alg {a}")).unwrap_or_default();
+            println!("  {:<14}{}{alg}", "", k.label());
+        }
+    }
+    for e in &p.errors {
+        println!("  {:<14}{e}", "Error");
+    }
+    println!();
+}
+
+#[derive(Serialize)]
+struct SamlOutput<'a> {
+    #[serde(flatten)]
+    posture: &'a qshift_net::saml::SamlPosture,
+    findings: &'a [Finding],
+}
+
+async fn saml(args: SamlArgs) -> ExitCode {
+    let url = match qshift_net::oidc::normalise_url(&args.url) {
+        Ok(u) => u,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(2);
+        }
+    };
+    let p = qshift_net::saml::saml_posture(&Policy::internet(), &url).await;
+    let mut findings = p
+        .metadata
+        .as_ref()
+        .map(|m| qshift_net::saml_findings(m, unix_now()))
+        .unwrap_or_default();
+    sort(&mut findings);
+    let assessed = p.metadata.is_some();
+    if args.json {
+        if !print_json(&SamlOutput {
+            posture: &p,
+            findings: &findings,
+        }) {
+            return ExitCode::from(2);
+        }
+    } else {
+        print_saml(&p);
+        if assessed {
+            print_findings(&findings);
+        } else {
+            println!("Nothing was assessed, so there are no results.");
+        }
+    }
+    if !assessed {
+        return ExitCode::from(2);
+    }
+    exit_code(args.fail_on, &findings)
+}
+
+fn print_saml(p: &qshift_net::saml::SamlPosture) {
+    println!("{}", p.url);
+    if let Some(m) = &p.metadata {
+        let n = m.entities.len();
+        let names = if n <= 3 {
+            m.entities.join(", ")
+        } else {
+            format!("{} and {} more", m.entities[..3].join(", "), n - 3)
+        };
+        println!("  {:<14}{names}", if n == 1 { "Entity" } else { "Entities" });
+        if let Some(t) = m.valid_until {
+            println!("  {:<14}{}", "Valid until", qshift_net::cbom::rfc3339(t));
+        }
+        let signed = if m.signature_methods.is_empty() {
+            "not signed".to_owned()
+        } else {
+            m.signature_methods.join(", ")
+        };
+        println!("  {:<14}{signed}", "Signature");
+        println!("  {:<14}{} published, active use unknown", "Keys", m.keys.len());
+        for k in &m.keys {
+            println!(
+                "  {:<14}{}, {}, expires {}",
+                "",
+                k.label(),
+                k.subject,
+                &qshift_net::cbom::rfc3339(k.not_after)[..10]
+            );
+        }
+        for u in &m.unreadable {
+            println!("  {:<14}{u}", "Unreadable");
+        }
+    }
+    for e in &p.errors {
+        println!("  {:<14}{e}", "Error");
+    }
+    println!();
 }
 
 async fn mail(args: MailArgs) -> ExitCode {
@@ -232,16 +547,7 @@ async fn mail(args: MailArgs) -> ExitCode {
     if !assessed {
         return ExitCode::from(2);
     }
-    if let Some(level) = args.fail_on {
-        let min = Severity::from(level);
-        if findings
-            .iter()
-            .any(|f| f.class == FindingClass::FixNow && f.severity >= min)
-        {
-            return ExitCode::from(1);
-        }
-    }
-    ExitCode::SUCCESS
+    exit_code(args.fail_on, &findings)
 }
 
 /// Seconds as whole days, hours or seconds.
@@ -545,6 +851,14 @@ async fn scan(args: ScanArgs) -> ExitCode {
         legs
     };
 
+    let hsts = if opts_https(&args, port) && tls.iter().any(TlsReport::reachable) {
+        let h = check_hsts(&policy, &host, 443).await;
+        findings.extend(hsts_findings(&h));
+        Some(h)
+    } else {
+        None
+    };
+
     let mut ssh_kex = Vec::new();
     let (ssh, ssh_error) = match args.ssh {
         None => (None, None),
@@ -579,6 +893,7 @@ async fn scan(args: ScanArgs) -> ExitCode {
     if args.json {
         let out = Output {
             tls: &tls,
+            hsts: hsts.as_ref(),
             ssh: ssh.as_ref(),
             ssh_kex: &ssh_kex,
             ssh_error: ssh_error.clone(),
@@ -594,6 +909,9 @@ async fn scan(args: ScanArgs) -> ExitCode {
     } else {
         for r in &tls {
             print_tls(r);
+        }
+        if let Some(h) = &hsts {
+            print_hsts(h);
         }
         if let Some(s) = &ssh {
             print_ssh(s, &ssh_kex);
@@ -611,16 +929,39 @@ async fn scan(args: ScanArgs) -> ExitCode {
     if !assessed {
         return ExitCode::from(2);
     }
-    if let Some(level) = args.fail_on {
-        let min = Severity::from(level);
-        if findings
-            .iter()
-            .any(|f| f.class == FindingClass::FixNow && f.severity >= min)
-        {
-            return ExitCode::from(1);
+    exit_code(args.fail_on, &findings)
+}
+
+/// HSTS is read only for a plain HTTPS scan on port 443.
+fn opts_https(args: &ScanArgs, port: Option<u16>) -> bool {
+    !args.no_tls && args.starttls.is_none() && port.unwrap_or(443) == 443
+}
+
+fn print_hsts(h: &HstsCheck) {
+    let text = match &h.result {
+        HstsResult::Set { policy } => {
+            let mut parts = vec![format!(
+                "max-age={} ({})",
+                policy.max_age,
+                qshift_net::http::age_text(policy.max_age)
+            )];
+            if policy.include_subdomains {
+                parts.push("includeSubDomains".to_owned());
+            }
+            if policy.preload {
+                parts.push("preload".to_owned());
+            }
+            parts.join(", ")
         }
-    }
-    ExitCode::SUCCESS
+        HstsResult::Off => "turned off (max-age=0)".to_owned(),
+        HstsResult::Missing => "not set".to_owned(),
+        HstsResult::Invalid { reason } => format!("ignored by browsers: {reason}"),
+        HstsResult::NotChecked { reason } => format!("not checked: {reason}"),
+    };
+    let status = h.status.map(|s| format!("  HTTP {s}")).unwrap_or_default();
+    println!("{}{status}", h.url);
+    println!("  {:<14}{text}", "HSTS");
+    println!();
 }
 
 fn write_cbom(path: &std::path::Path, tls: &[TlsReport], ssh: Option<&SshServer>) -> std::io::Result<()> {

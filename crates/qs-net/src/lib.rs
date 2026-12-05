@@ -7,13 +7,21 @@
 
 pub mod cbom;
 pub mod discover;
+pub mod dnssec;
 pub mod findings;
+pub mod http;
 pub mod mail;
+pub mod oidc;
+pub mod saml;
 pub mod scan;
 pub mod ssh;
 pub mod ssh_confirm;
 
-pub use findings::{Finding, legs_findings, mail_findings, ssh_findings, tls_findings};
+pub use findings::{
+    Finding, dnssec_findings, hsts_findings, legs_findings, mail_findings, oidc_findings, saml_findings,
+    ssh_findings, tls_findings,
+};
+pub use http::{HstsCheck, HstsPolicy, HstsResult, check_hsts};
 pub use scan::{
     CertEvidence, ChainEvidence, GroupEvidence, IpFamily, TlsOptions, TlsReport, scan_tls, scan_tls_legs,
 };

@@ -12,7 +12,8 @@ use std::net::IpAddr;
 
 use hickory_resolver::TokioResolver;
 use hickory_resolver::config::LookupIpStrategy;
-use hickory_resolver::proto::dnssec::Proof;
+use hickory_resolver::proto::dnssec::rdata::DNSSECRData;
+use hickory_resolver::proto::dnssec::{Proof, PublicKey};
 use hickory_resolver::proto::rr::{RData, RecordType};
 
 #[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
@@ -82,6 +83,42 @@ pub struct Tlsa {
     /// 0 exact, 1 SHA-256, 2 SHA-512.
     pub matching: u8,
     pub data: Vec<u8>,
+}
+
+/// One DNSKEY record (RFC 4034 §2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DnsKey {
+    pub flags: u16,
+    /// IANA DNSSEC algorithm number.
+    pub algorithm: u8,
+    pub key_tag: u16,
+    pub public_key: Vec<u8>,
+}
+
+impl DnsKey {
+    /// Secure entry point bit: the key signing key the parent's DS points to.
+    pub fn is_ksk(&self) -> bool {
+        self.flags & 0x0001 != 0
+    }
+
+    pub fn is_revoked(&self) -> bool {
+        self.flags & 0x0080 != 0
+    }
+}
+
+/// One DS record at the parent (RFC 4034 §5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ds {
+    pub key_tag: u16,
+    pub algorithm: u8,
+    /// 1 SHA-1, 2 SHA-256, 3 GOST R 34.11-94, 4 SHA-384.
+    pub digest_type: u8,
+}
+
+/// DNSSEC algorithms this validator can check. A zone signed only with others
+/// validates as insecure here, which proves nothing about the zone.
+pub fn validator_supports(algorithm: u8) -> bool {
+    matches!(algorithm, 5 | 7 | 8 | 10 | 13 | 14 | 15)
 }
 
 #[derive(Debug, Clone)]
@@ -281,6 +318,73 @@ impl Dns {
                         selector: t.selector.into(),
                         matching: t.matching.into(),
                         data: t.cert_data,
+                    }),
+                    _ => None,
+                })
+                .collect(),
+            dnssec: found.dnssec,
+        })
+    }
+
+    /// The zone a name belongs to: the closest enclosing name with its own SOA.
+    pub async fn zone_of(&self, name: &str) -> Result<String, DnsError> {
+        let name = bare(&name);
+        let labels: Vec<&str> = name.split('.').filter(|l| !l.is_empty()).collect();
+        for i in 0..labels.len() {
+            let candidate = labels[i..].join(".");
+            match self
+                .resolver
+                .lookup(absolute(&candidate).as_str(), RecordType::SOA)
+                .await
+            {
+                Ok(l) => {
+                    if l.answers()
+                        .iter()
+                        .any(|r| r.record_type() == RecordType::SOA && bare(&r.name) == candidate)
+                    {
+                        return Ok(candidate);
+                    }
+                }
+                Err(e) if e.is_no_records_found() || e.is_nx_domain() => {}
+                Err(e) => return Err(DnsError::Failed(e.to_string())),
+            }
+        }
+        Err(DnsError::NotFound)
+    }
+
+    /// DNSKEY records at a zone apex.
+    pub async fn dnskey(&self, zone: &str) -> Result<Checked<DnsKey>, DnsError> {
+        let found = self.checked(zone, RecordType::DNSKEY).await?;
+        Ok(Checked {
+            records: found
+                .records
+                .into_iter()
+                .filter_map(|d| match d {
+                    RData::DNSSEC(DNSSECRData::DNSKEY(k)) => Some(DnsKey {
+                        flags: k.flags(),
+                        algorithm: k.public_key().algorithm().into(),
+                        key_tag: k.calculate_key_tag().unwrap_or(0),
+                        public_key: k.public_key().public_bytes().to_vec(),
+                    }),
+                    _ => None,
+                })
+                .collect(),
+            dnssec: found.dnssec,
+        })
+    }
+
+    /// DS records for a zone, as its parent publishes them.
+    pub async fn ds(&self, zone: &str) -> Result<Checked<Ds>, DnsError> {
+        let found = self.checked(zone, RecordType::DS).await?;
+        Ok(Checked {
+            records: found
+                .records
+                .into_iter()
+                .filter_map(|d| match d {
+                    RData::DNSSEC(DNSSECRData::DS(d)) => Some(Ds {
+                        key_tag: d.key_tag(),
+                        algorithm: d.algorithm().into(),
+                        digest_type: d.digest_type().into(),
                     }),
                     _ => None,
                 })

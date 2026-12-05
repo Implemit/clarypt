@@ -75,3 +75,24 @@ path = "fuzz_targets/mail_policy.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "hsts_header"
+path = "fuzz_targets/hsts_header.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "oidc_documents"
+path = "fuzz_targets/oidc_documents.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "saml_metadata"
+path = "fuzz_targets/saml_metadata.rs"
+test = false
+doc = false
+bench = false

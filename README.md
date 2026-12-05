@@ -9,6 +9,9 @@ qshift scan mail.example.com:587 --starttls smtp
 qshift scan example.com --ssh
 qshift discover example.com
 qshift mail example.com
+qshift dnssec example.com
+qshift oidc https://accounts.example.com
+qshift saml https://idp.example.com/metadata
 ```
 
 qshift connects to the server and tests what it really does. It does not trust what
@@ -28,6 +31,18 @@ the server says it supports.
   when DNSSEC validates the MX, address and TLSA records, checked from the root.
   `--scan` also scans each MX host on port 25 and matches its certificates to the
   TLSA records.
+- **HSTS:** `qshift scan` on port 443 reads the Strict-Transport-Security header the
+  way browsers do, including on a redirect.
+- **DNSSEC:** `qshift dnssec` lists the zone's key algorithms and sizes, the DS
+  digests at the parent, and whether the chain validates from the root.
+- **OpenID Connect:** `qshift oidc` reads the discovery document and the published
+  signing keys (JWKS). It flags private key material by member name and never keeps
+  the values.
+- **SAML:** `qshift saml` reads the certificates in a metadata document, its signature
+  algorithms and its validUntil date.
+
+A JWKS or SAML metadata shows which keys are published, not which one signs tokens
+today, so every key is reported with active use unknown.
 
 ## Install
 

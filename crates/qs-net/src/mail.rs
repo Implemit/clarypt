@@ -12,7 +12,7 @@
 use std::time::Duration;
 
 use qshift_egress::dns::{Checked, Dns, DnsError, Dnssec, Tlsa};
-use qshift_egress::{EgressError, HttpClient, Policy};
+use qshift_egress::{HttpClient, Policy};
 use qshift_tls::DaneMatch;
 use serde::Serialize;
 
@@ -99,7 +99,8 @@ pub struct TlsRpt {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", content = "detail", rename_all = "snake_case")]
 pub enum DaneState {
-    /// No TLSA records for this host.
+    /// No TLSA records for this host, or a failed lookup that senders never
+    /// make because the host is not DNSSEC-secure (RFC 7672 §2.2).
     None,
     /// TLSA records that DNSSEC validates, on an MX whose records validate too.
     Published,
@@ -256,8 +257,14 @@ async fn mail_host(
         }
     };
     let name = format!("_25._tcp.{}", mx.exchange);
+    // RFC 7672 §2.2: senders look up TLSA only when the MX records (unless
+    // implicit) and the host's addresses validate. Elsewhere a failed lookup
+    // changes nothing for them, and unsigned zones often answer it badly.
+    let senders_look =
+        (implicit || mx_dnssec == DnssecState::Secure) && address_dnssec == DnssecState::Secure;
     let (dane, records) = match retry(|| dns.tlsa(&name)).await {
         Err(DnsError::NotFound) => (DaneState::None, Vec::new()),
+        Err(DnsError::Failed(_)) if !senders_look && validating => (DaneState::None, Vec::new()),
         Err(DnsError::Failed(e)) => (DaneState::LookupFailed(e), Vec::new()),
         Ok(Checked { records, .. }) if records.is_empty() => (DaneState::None, Vec::new()),
         Ok(c) => (
@@ -402,10 +409,13 @@ async fn fetch_policy(url: &str) -> Result<String, String> {
     policy.max_body_bytes = POLICY_MAX_BYTES;
     policy.request_timeout = POLICY_TIMEOUT;
     let client = HttpClient::new(policy).map_err(|e| e.to_string())?;
-    let r = client.fetch(url, &[]).await.map_err(|e| match redirect_in(&e) {
-        true => format!("{url} redirects. Senders do not follow redirects."),
-        false => format!("{url} could not be fetched: {e}"),
-    })?;
+    let r = client
+        .fetch(url, &[])
+        .await
+        .map_err(|e| format!("{url} could not be fetched: {e}"))?;
+    if r.status.is_redirection() {
+        return Err(format!("{url} redirects. Senders do not follow redirects."));
+    }
     if !r.status.is_success() {
         return Err(format!("{url} answered HTTP {}", r.status.as_u16()));
     }
@@ -421,23 +431,6 @@ async fn fetch_policy(url: &str) -> Result<String, String> {
         ));
     }
     String::from_utf8(r.body).map_err(|_| format!("{url} is not UTF-8 text"))
-}
-
-fn redirect_in(e: &EgressError) -> bool {
-    if matches!(e, EgressError::TooManyRedirects) {
-        return true;
-    }
-    let mut source = std::error::Error::source(e);
-    while let Some(s) = source {
-        if matches!(
-            s.downcast_ref::<EgressError>(),
-            Some(EgressError::TooManyRedirects)
-        ) {
-            return true;
-        }
-        source = s.source();
-    }
-    false
 }
 
 /// Split `k=v; k=v` fields. Returns `None` when any field has no `=`.
