@@ -20,7 +20,7 @@ the server says it supports.
 - **TLS:** versions from SSL 3.0 to TLS 1.3, every cipher suite with the server's
   order, key exchange groups including X25519MLKEM768, SecP256r1MLKEM768 and
   SecP384r1MLKEM1024, key exchange sizes, and every certificate it is shown.
-- **STARTTLS:** SMTP, IMAP, POP3, FTP, LDAP and Postgres.
+- **STARTTLS:** SMTP, IMAP, POP3, FTP, LDAP, PostgreSQL, MySQL and RDP (`--starttls rdp` runs the X.224 negotiation first).
 - **SSH:** key exchange, host keys, ciphers and MACs, and strict key exchange
   (Terrapin).
 - **CBOM:** `--cbom file.json` writes a CycloneDX 1.6 cryptographic bill of materials.

@@ -26,6 +26,8 @@ async fn main() {
         Some("ftp") => Some(Starttls::Ftp),
         Some("ldap") => Some(Starttls::Ldap),
         Some("postgres") => Some(Starttls::Postgres),
+        Some("mysql") => Some(Starttls::Mysql),
+        Some("rdp") => Some(Starttls::Rdp),
         Some(other) => {
             eprintln!("unknown STARTTLS protocol {other}");
             std::process::exit(2);

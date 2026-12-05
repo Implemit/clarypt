@@ -13,11 +13,14 @@ use qshift_net::{
     Finding, IpFamily, TlsOptions, confirm_ssh, probe_ssh, scan_tls, scan_tls_legs, ssh_findings,
     tls_findings,
 };
+use qshift_tls::Starttls;
 
 const TLS_MODERN: &str = "172.30.77.10";
 const TLS_LEGACY: &str = "172.30.77.11";
 const SSH_MODERN: &str = "172.30.77.20";
 const SSH_LEGACY: &str = "172.30.77.21";
+const MYSQL: &str = "172.30.77.30";
+const RDP: &str = "172.30.77.31";
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -135,6 +138,48 @@ async fn tls_legacy_shows_every_planted_weakness() -> TestResult {
         assert!(f.contains(&want), "missing {want} in {f:?}");
     }
     assert!(!f.contains(&"tls.version.ssl3"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn mysql_upgrades_to_tls_after_the_greeting() -> TestResult {
+    if !enabled() {
+        return Ok(());
+    }
+    let mut o = opts();
+    o.port = 3306;
+    o.starttls = Some(Starttls::Mysql);
+    let r = scan_tls(&policy()?, MYSQL, &o).await;
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert!(r.supports(TlsVersion::Tls13));
+    assert!(!r.certificates.is_empty());
+    // MySQL sets its own key exchange groups, so no hybrid group is offered
+    // even on OpenSSL 3.5. The certificate is the image's own self-signed one.
+    assert_eq!(
+        fix_now(&tls_findings(&r)),
+        ["tls.kex.no-pq", "tls.cert.untrusted"]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn rdp_negotiates_then_completes_tls() -> TestResult {
+    if !enabled() {
+        return Ok(());
+    }
+    let mut o = opts();
+    o.port = 3389;
+    o.starttls = Some(Starttls::Rdp);
+    let r = scan_tls(&policy()?, RDP, &o).await;
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert!(!r.certificates.is_empty());
+    assert!(r.supports(TlsVersion::Tls13) && r.supports(TlsVersion::Tls12));
+    assert!(!r.supports(TlsVersion::Tls11));
+    // xrdp's default cipher list ("HIGH") keeps static RSA suites on TLS 1.2.
+    assert_eq!(
+        fix_now(&tls_findings(&r)),
+        ["tls.suite.no-forward-secrecy", "tls.cert.untrusted"]
+    );
     Ok(())
 }
 

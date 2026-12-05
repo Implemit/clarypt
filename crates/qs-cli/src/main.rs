@@ -149,6 +149,8 @@ enum Proto {
     Ftp,
     Ldap,
     Postgres,
+    Mysql,
+    Rdp,
 }
 
 impl From<Proto> for Starttls {
@@ -160,6 +162,8 @@ impl From<Proto> for Starttls {
             Proto::Ftp => Self::Ftp,
             Proto::Ldap => Self::Ldap,
             Proto::Postgres => Self::Postgres,
+            Proto::Mysql => Self::Mysql,
+            Proto::Rdp => Self::Rdp,
         }
     }
 }
@@ -718,6 +722,8 @@ fn scan_command(c: &qshift_net::discover::Candidate) -> String {
         Some(Starttls::Ldap) => " --starttls ldap",
         Some(Starttls::Ftp) => " --starttls ftp",
         Some(Starttls::Postgres) => " --starttls postgres",
+        Some(Starttls::Mysql) => " --starttls mysql",
+        Some(Starttls::Rdp) => " --starttls rdp",
         None => "",
     };
     format!("qshift scan {}:{}{proto}", c.host, c.port)

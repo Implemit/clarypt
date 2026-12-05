@@ -68,7 +68,7 @@ jobs:
           rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Start the testbed
-        run: docker compose -f testbed/compose.yml up -d --build --wait tls-modern tls-legacy ssh-modern ssh-legacy
+        run: docker compose -f testbed/compose.yml up -d --build --wait tls-modern tls-legacy ssh-modern ssh-legacy mysql rdp
       - name: Scan the testbed
         run: QSHIFT_TESTBED=1 cargo test -p qshift-net --features openssl --locked --test testbed
       - name: Testbed logs

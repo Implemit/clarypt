@@ -1,4 +1,4 @@
-//! Bytes from a hostile mail, FTP, LDAP or PostgreSQL server during the plaintext
+//! Bytes from a hostile mail, FTP, LDAP, PostgreSQL, MySQL or RDP server during the plaintext
 //! opening must never panic or hang the STARTTLS code, and it must stop reading at
 //! its byte limit. The first input byte picks the protocol and how the replies
 //! are split into reads; the rest is what the server sends.
@@ -12,13 +12,15 @@ use libfuzzer_sys::fuzz_target;
 use qshift_tls::starttls::{MAX_TOTAL, Starttls, upgrade};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-const PROTOCOLS: [Starttls; 6] = [
+const PROTOCOLS: [Starttls; 8] = [
     Starttls::Smtp,
     Starttls::Imap,
     Starttls::Pop3,
     Starttls::Ftp,
     Starttls::Ldap,
     Starttls::Postgres,
+    Starttls::Mysql,
+    Starttls::Rdp,
 ];
 
 /// A server that sends `data` in reads of at most `chunk` bytes, then closes.
@@ -57,7 +59,7 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     let proto = PROTOCOLS[usize::from(pick) % PROTOCOLS.len()];
-    let chunk = 1 + usize::from(pick / 6) * 16;
+    let chunk = 1 + usize::from(pick / 8) * 16;
     let mut stream = Replay {
         data: server,
         chunk,

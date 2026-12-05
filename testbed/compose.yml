@@ -45,6 +45,29 @@ services:
         ipv4_address: 172.30.77.21
     healthcheck: *port22
 
+  mysql:
+    # The official image makes a self-signed certificate and turns TLS on.
+    image: mysql:8.4.13
+    environment:
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+    networks:
+      scan:
+        ipv4_address: 172.30.77.30
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
+      interval: 2s
+      retries: 60
+
+  rdp:
+    build: ./rdp
+    networks:
+      scan:
+        ipv4_address: 172.30.77.31
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "3389"]
+      interval: 1s
+      retries: 30
+
 networks:
   scan:
     ipam:
