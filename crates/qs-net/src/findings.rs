@@ -15,6 +15,7 @@ use crate::dnssec::{
     DnssecPosture, ZoneState, active_keys, digest_retired, quantum_key, retired_algorithm, small_rsa,
 };
 use crate::http::{HSTS_MIN_MAX_AGE, HstsCheck, HstsResult, age_text};
+use crate::ike::{IkeReport, Kind, broken_group, weak_group};
 use crate::mail::{DaneState, MailPosture, PolicyState, StsMode};
 use crate::oidc::{JwkView, OidcPosture};
 use crate::saml::{SamlKey, SamlMetadata, xmldsig_retired};
@@ -735,6 +736,101 @@ pub fn mail_findings(p: &MailPosture) -> Vec<Finding> {
 }
 
 /// Findings for one host's HSTS header. Nothing when it was not checked.
+/// Findings for an IKEv2 gateway. Nothing past IKE_SA_INIT is sent, so the
+/// evidence is what the gateway selected from each offer.
+pub fn ike_findings(r: &IkeReport) -> Vec<Finding> {
+    let mut out = Vec::new();
+    if !r.answered {
+        return out;
+    }
+    let groups: Vec<_> = r.accepted(Kind::KeyExchange).collect();
+    let weak: Vec<String> = groups
+        .iter()
+        .filter(|g| weak_group(g.id))
+        .map(|g| g.name.to_owned())
+        .collect();
+    if !weak.is_empty() {
+        let broken = groups.iter().any(|g| broken_group(g.id));
+        out.push(finding(
+            "ike.kex.weak-group",
+            if broken { Severity::High } else { Severity::Medium },
+            FixNow,
+            Selected,
+            "Weak Diffie-Hellman groups accepted",
+            weak,
+            "Remove MODP groups under 2048 bits and groups 22, 23 and 24. Use Curve25519, ECP-256, ECP-384 or MODP-3072 and above.",
+        ));
+    }
+    let ciphers: Vec<_> = r
+        .accepted(Kind::Encryption)
+        .filter(|e| matches!(e.id, 2 | 3))
+        .collect();
+    if !ciphers.is_empty() {
+        out.push(finding(
+            "ike.encr.weak",
+            if ciphers.iter().any(|e| e.id == 2) {
+                Severity::High
+            } else {
+                Severity::Medium
+            },
+            FixNow,
+            Selected,
+            "DES or 3DES accepted",
+            ciphers.iter().map(|e| e.name.to_owned()).collect(),
+            "Remove DES and 3DES. Use AES-GCM, or AES-CBC with a SHA-2 integrity algorithm.",
+        ));
+    }
+    let hashes: Vec<String> = r
+        .accepted(Kind::Prf)
+        .chain(r.accepted(Kind::Integrity))
+        .filter(|h| matches!(h.id, 1 | 2))
+        .map(|h| match h.kind {
+            Kind::Prf => format!("PRF {}", h.name),
+            _ => format!("integrity {}", h.name),
+        })
+        .collect();
+    if !hashes.is_empty() {
+        let md5 = hashes.iter().any(|h| h.contains("MD5"));
+        out.push(finding(
+            "ike.hash.weak",
+            if md5 { Severity::Medium } else { Severity::Low },
+            FixNow,
+            Selected,
+            "MD5 or SHA-1 accepted for integrity or key derivation",
+            hashes,
+            "Remove MD5 and SHA-1. Use SHA2-256 or stronger, or an AEAD cipher such as AES-GCM.",
+        ));
+    }
+    let pq_accepted = r.accepted(Kind::AdditionalKeyExchange).next().is_some();
+    if !pq_accepted {
+        out.push(finding(
+            "ike.kex.no-pq",
+            Severity::High,
+            FixNow,
+            Selected,
+            "No post-quantum key exchange",
+            groups.iter().map(|g| g.name.to_owned()).collect(),
+            "Add ML-KEM-768 as an additional key exchange (RFC 9370). strongSwan 6 supports it.",
+        ));
+    } else if !r.chosen.is_empty()
+        && !r
+            .chosen
+            .iter()
+            .any(|a| a.kind == Kind::AdditionalKeyExchange && a.id != 0)
+    {
+        out.push(finding(
+            "ike.kex.pq-not-preferred",
+            Severity::Medium,
+            FixNow,
+            Selected,
+            "ML-KEM is accepted but not chosen when a client offers it",
+            r.chosen.iter().map(|a| a.name.to_owned()).collect(),
+            "Put the proposals with ML-KEM first in the gateway's configuration.",
+        ));
+    }
+    out
+}
+
 pub fn hsts_findings(h: &HstsCheck) -> Vec<Finding> {
     const SET: &str = "Send Strict-Transport-Security: max-age=31536000; includeSubDomains on every HTTPS response, once every subdomain serves HTTPS.";
     let item = |extra: &str| vec![format!("{} {extra}", h.url).trim_end().to_owned()];

@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [egress_classify, egress_url, tls_server_flight, tls_key_exchange, tls_certificate, ssh_server_stream, starttls_reply, mail_policy, hsts_header, oidc_documents, saml_metadata]
+        target: [egress_classify, egress_url, tls_server_flight, tls_key_exchange, tls_certificate, ssh_server_stream, starttls_reply, mail_policy, hsts_header, oidc_documents, saml_metadata, ike_reply]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

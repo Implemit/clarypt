@@ -2056,6 +2056,7 @@ dependencies = [
 name = "qshift-net"
 version = "0.1.1"
 dependencies = [
+ "aws-lc-rs",
  "base64",
  "qshift-core",
  "qshift-egress",

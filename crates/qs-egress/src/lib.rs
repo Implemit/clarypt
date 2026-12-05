@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
-use tokio::net::TcpStream;
+use tokio::net::{TcpStream, UdpSocket};
 use url::{Host, Url};
 
 pub use ip::{ForbiddenReason, classify};
@@ -156,6 +156,34 @@ pub async fn connect_tcp(
             Ok(Ok(stream)) => return Ok((stream, addr)),
             Ok(Err(e)) => last_err = Some(EgressError::Connect(e)),
             Err(_) => last_err = Some(EgressError::Timeout),
+        }
+    }
+    Err(last_err.unwrap_or(EgressError::NoAddresses))
+}
+
+/// A UDP socket connected to `host:port`, pinned to a checked address. Datagrams
+/// from any other source are dropped by the operating system.
+pub async fn connect_udp(
+    policy: &Policy,
+    host: &str,
+    port: u16,
+) -> Result<(UdpSocket, SocketAddr), EgressError> {
+    let addrs = resolve(policy, host, port).await?;
+    let mut last_err = None;
+    for addr in addrs {
+        let local: SocketAddr = if addr.is_ipv4() {
+            SocketAddr::from(([0, 0, 0, 0], 0))
+        } else {
+            SocketAddr::from(([0u16; 8], 0))
+        };
+        let attempt = async {
+            let socket = UdpSocket::bind(local).await?;
+            socket.connect(addr).await?;
+            Ok::<_, std::io::Error>(socket)
+        };
+        match attempt.await {
+            Ok(socket) => return Ok((socket, addr)),
+            Err(e) => last_err = Some(EgressError::Connect(e)),
         }
     }
     Err(last_err.unwrap_or(EgressError::NoAddresses))
@@ -327,6 +355,20 @@ mod tests {
         ] {
             assert!(
                 matches!(resolve(&p, host, 443).await, Err(EgressError::Forbidden { .. })),
+                "{host}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn udp_is_checked_like_tcp() {
+        let p = Policy::internet();
+        for host in ["127.0.0.1", "169.254.169.254", "localhost", "[::1]"] {
+            assert!(
+                matches!(
+                    connect_udp(&p, host, 500).await,
+                    Err(EgressError::Forbidden { .. })
+                ),
                 "{host}"
             );
         }

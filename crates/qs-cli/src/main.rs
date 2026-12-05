@@ -6,6 +6,7 @@ use std::time::Duration;
 use clap::{Parser, Subcommand, ValueEnum};
 use qshift_core::{EvidenceState, FindingClass, Severity, TlsVersion};
 use qshift_egress::Policy;
+use qshift_net::cbom::Bom;
 use qshift_net::findings::sort;
 use qshift_net::{
     Finding, HstsCheck, HstsResult, KexEvidence, SshServer, TlsOptions, TlsReport, check_hsts, confirm_ssh,
@@ -39,6 +40,26 @@ enum Command {
     Oidc(OidcArgs),
     /// Check the keys, signature and expiry of a SAML metadata document.
     Saml(SamlArgs),
+    /// Check which algorithms an IKEv2 VPN gateway accepts, over UDP.
+    Ike(IkeArgs),
+}
+
+#[derive(clap::Args, Debug)]
+struct IkeArgs {
+    /// Host name or IP address, with an optional port (default 500): vpn.example.com, vpn.example.com:4500
+    target: String,
+    /// Print the result as JSON.
+    #[arg(long)]
+    json: bool,
+    /// Write a CycloneDX 1.6 CBOM to this file. Use - for standard output.
+    #[arg(long, value_name = "FILE")]
+    cbom: Option<std::path::PathBuf>,
+    /// Exit with code 1 when a fix-now finding is at or above this level.
+    #[arg(long, value_enum, value_name = "LEVEL")]
+    fail_on: Option<Level>,
+    /// Pause between probes, in milliseconds.
+    #[arg(long, default_value_t = 50)]
+    pause_ms: u64,
 }
 
 #[derive(clap::Args, Debug)]
@@ -48,6 +69,9 @@ struct SamlArgs {
     /// Print the result as JSON.
     #[arg(long)]
     json: bool,
+    /// Write a CycloneDX 1.6 CBOM to this file. Use - for standard output.
+    #[arg(long, value_name = "FILE")]
+    cbom: Option<std::path::PathBuf>,
     /// Exit with code 1 when a fix-now finding is at or above this level.
     #[arg(long, value_enum, value_name = "LEVEL")]
     fail_on: Option<Level>,
@@ -64,6 +88,9 @@ struct OidcArgs {
     /// Print the result as JSON.
     #[arg(long)]
     json: bool,
+    /// Write a CycloneDX 1.6 CBOM to this file. Use - for standard output.
+    #[arg(long, value_name = "FILE")]
+    cbom: Option<std::path::PathBuf>,
     /// Exit with code 1 when a fix-now finding is at or above this level.
     #[arg(long, value_enum, value_name = "LEVEL")]
     fail_on: Option<Level>,
@@ -76,6 +103,9 @@ struct DomainArgs {
     /// Print the result as JSON.
     #[arg(long)]
     json: bool,
+    /// Write a CycloneDX 1.6 CBOM to this file. Use - for standard output.
+    #[arg(long, value_name = "FILE")]
+    cbom: Option<std::path::PathBuf>,
     /// Exit with code 1 when a fix-now finding is at or above this level.
     #[arg(long, value_enum, value_name = "LEVEL")]
     fail_on: Option<Level>,
@@ -216,6 +246,7 @@ fn main() -> ExitCode {
         Command::Dnssec(args) => rt.block_on(dnssec(args)),
         Command::Oidc(args) => rt.block_on(oidc(args)),
         Command::Saml(args) => rt.block_on(saml(args)),
+        Command::Ike(args) => rt.block_on(ike(args)),
     }
 }
 
@@ -267,6 +298,9 @@ async fn dnssec(args: DomainArgs) -> ExitCode {
     let mut findings = qshift_net::dnssec_findings(&p);
     sort(&mut findings);
     let assessed = p.assessed();
+    if !write_cbom(args.cbom.as_deref(), assessed, |b| b.dnssec(&p)) {
+        return ExitCode::from(2);
+    }
     if args.json {
         if !print_json(&DnssecOutput {
             posture: &p,
@@ -353,6 +387,9 @@ async fn oidc(args: OidcArgs) -> ExitCode {
     let mut findings = qshift_net::oidc_findings(&p, unix_now());
     sort(&mut findings);
     let assessed = p.assessed();
+    if !write_cbom(args.cbom.as_deref(), assessed, |b| b.oidc(&p)) {
+        return ExitCode::from(2);
+    }
     if args.json {
         if !print_json(&OidcOutput {
             posture: &p,
@@ -430,6 +467,13 @@ async fn saml(args: SamlArgs) -> ExitCode {
         .unwrap_or_default();
     sort(&mut findings);
     let assessed = p.metadata.is_some();
+    if !write_cbom(args.cbom.as_deref(), assessed, |b| {
+        if let Some(m) = &p.metadata {
+            b.saml(m);
+        }
+    }) {
+        return ExitCode::from(2);
+    }
     if args.json {
         if !print_json(&SamlOutput {
             posture: &p,
@@ -449,6 +493,101 @@ async fn saml(args: SamlArgs) -> ExitCode {
         return ExitCode::from(2);
     }
     exit_code(args.fail_on, &findings)
+}
+
+#[derive(Serialize)]
+struct IkeOutput<'a> {
+    #[serde(flatten)]
+    report: &'a qshift_net::IkeReport,
+    findings: &'a [Finding],
+}
+
+async fn ike(args: IkeArgs) -> ExitCode {
+    let Some((host, port)) = split_target(&args.target) else {
+        eprintln!("Target must be a host name or IP address, with an optional :port.");
+        return ExitCode::from(2);
+    };
+    let opts = qshift_net::IkeOptions {
+        port: port.unwrap_or(500),
+        pause: Duration::from_millis(args.pause_ms),
+        ..Default::default()
+    };
+    let r = qshift_net::scan_ike(&Policy::internet(), &host, &opts).await;
+    let mut findings = qshift_net::ike_findings(&r);
+    sort(&mut findings);
+    let assessed = r.assessed();
+    if !write_cbom(args.cbom.as_deref(), assessed, |b| b.ike(&r)) {
+        return ExitCode::from(2);
+    }
+    if args.json {
+        if !print_json(&IkeOutput {
+            report: &r,
+            findings: &findings,
+        }) {
+            return ExitCode::from(2);
+        }
+    } else {
+        print_ike(&r);
+        if assessed {
+            print_findings(&findings);
+        } else {
+            println!("Nothing was assessed, so there are no results.");
+        }
+    }
+    if !assessed {
+        return ExitCode::from(2);
+    }
+    exit_code(args.fail_on, &findings)
+}
+
+fn print_ike(r: &qshift_net::IkeReport) {
+    use qshift_net::ike::{Kind, Outcome};
+    let addr = r.address.map(|a| format!(" ({})", a.ip())).unwrap_or_default();
+    println!("{}:{}{addr}", r.host, r.port);
+    if r.answered {
+        let list = |names: Vec<&str>| {
+            if names.is_empty() {
+                "none".to_owned()
+            } else {
+                names.join(", ")
+            }
+        };
+        println!(
+            "  {:<14}{}",
+            "Chosen",
+            list(r.chosen.iter().map(|a| a.name).collect())
+        );
+        for (label, kind) in [
+            ("Encryption", Kind::Encryption),
+            ("PRF", Kind::Prf),
+            ("Integrity", Kind::Integrity),
+            ("Groups", Kind::KeyExchange),
+            ("ML-KEM", Kind::AdditionalKeyExchange),
+        ] {
+            println!(
+                "  {label:<14}{}",
+                list(r.accepted(kind).map(|a| a.name).collect())
+            );
+        }
+        if !r.signature_hashes.is_empty() {
+            println!("  {:<14}{}", "Signatures", r.signature_hashes.join(", "));
+        }
+        let silent: Vec<&str> = r
+            .results
+            .iter()
+            .filter(|x| x.outcome == Outcome::NoAnswer)
+            .map(|x| x.algorithm.name)
+            .collect();
+        if !silent.is_empty() {
+            println!("  {:<14}{}", "No answer", silent.join(", "));
+        }
+    } else if r.errors.is_empty() {
+        println!("  {:<14}no IKEv2 answer on UDP {}", "IKE", r.port);
+    }
+    for e in &r.errors {
+        println!("  {:<14}{e}", "Error");
+    }
+    println!();
 }
 
 fn print_saml(p: &qshift_net::saml::SamlPosture) {
@@ -889,10 +1028,12 @@ async fn scan(args: ScanArgs) -> ExitCode {
     };
     sort(&mut findings);
 
-    if let Some(path) = &args.cbom
-        && let Err(e) = write_cbom(path, &tls, ssh.as_ref())
-    {
-        eprintln!("Could not write the CBOM to {}: {e}", path.display());
+    if !write_cbom(args.cbom.as_deref(), assessed, |b| {
+        b.tls(&tls);
+        if let Some(s) = &ssh {
+            b.ssh(s);
+        }
+    }) {
         return ExitCode::from(2);
     }
 
@@ -970,17 +1111,32 @@ fn print_hsts(h: &HstsCheck) {
     println!();
 }
 
-fn write_cbom(path: &std::path::Path, tls: &[TlsReport], ssh: Option<&SshServer>) -> std::io::Result<()> {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
-    let bom = qshift_net::cbom::cbom(
-        tls,
-        ssh,
+/// Writes the CBOM when `--cbom` was given. False when it could not be written.
+/// Nothing is written when nothing was assessed: an empty CBOM would read as
+/// "no cryptography found".
+fn write_cbom(path: Option<&std::path::Path>, assessed: bool, bom: impl FnOnce(&mut Bom)) -> bool {
+    let Some(path) = path else {
+        return true;
+    };
+    if !assessed {
+        eprintln!("No CBOM written: nothing was assessed.");
+        return true;
+    }
+    let mut b = Bom::new();
+    bom(&mut b);
+    let v = b.finish(
         &uuid::Uuid::new_v4().to_string(),
-        &qshift_net::cbom::rfc3339(now),
+        &qshift_net::cbom::rfc3339(unix_now()),
     );
-    let text = serde_json::to_string_pretty(&bom).map_err(std::io::Error::other)?;
+    if let Err(e) = write_json(path, &v) {
+        eprintln!("Could not write the CBOM to {}: {e}", path.display());
+        return false;
+    }
+    true
+}
+
+fn write_json(path: &std::path::Path, bom: &serde_json::Value) -> std::io::Result<()> {
+    let text = serde_json::to_string_pretty(bom).map_err(std::io::Error::other)?;
     if path.as_os_str() == "-" {
         println!("{text}");
         Ok(())

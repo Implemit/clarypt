@@ -11,11 +11,15 @@ use qshift_core::{Auth, Cipher, CipherSuite, Kex, NamedGroup, QuantumStatus, Tls
 use qshift_tls::VersionSupport;
 use serde_json::{Value, json};
 
+use crate::dnssec::DnssecPosture;
+use crate::ike::{Algorithm as IkeAlgorithm, IkeReport, Kind};
+use crate::oidc::OidcPosture;
+use crate::saml::SamlMetadata;
 use crate::scan::TlsReport;
 use crate::ssh::SshServer;
 
 /// Algorithm assets, keyed by bom-ref so each appears once.
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Algorithms(BTreeMap<String, Value>);
 
 impl Algorithms {
@@ -146,134 +150,155 @@ fn version_label(v: TlsVersion) -> &'static str {
     }
 }
 
-/// Build the CBOM. `serial` is a UUID (without the `urn:uuid:` prefix) and
-/// `timestamp` an RFC 3339 time, both supplied by the caller so output is testable.
-/// `tls` holds one report per leg. Each leg's protocol entries name the address
-/// they were seen on; certificates and algorithms shared by legs appear once.
-pub fn cbom(tls: &[TlsReport], ssh: Option<&SshServer>, serial: &str, timestamp: &str) -> Value {
-    let mut algs = Algorithms::default();
-    let mut components: Vec<Value> = Vec::new();
-    let mut dependencies: Vec<Value> = Vec::new();
+/// A CBOM under construction. Each source adds its assets; algorithms,
+/// keys and certificates shared between sources appear once.
+#[derive(Debug, Default)]
+pub struct Bom {
+    algs: Algorithms,
+    components: Vec<Value>,
+    dependencies: Vec<Value>,
+    seen: std::collections::HashSet<String>,
+}
 
-    let mut seen = std::collections::HashSet::new();
-    for r in tls.iter().filter(|r| r.reachable()) {
-        let (leg, on) = match (r.family, r.addr) {
-            (Some(f), Some(a)) => (
-                format!("{}:{}/{}", r.host, r.port, a.ip()),
-                format!("{}:{} ({} {})", r.host, r.port, f.label(), a.ip()),
-            ),
-            _ => (format!("{}:{}", r.host, r.port), format!("{}:{}", r.host, r.port)),
-        };
-        let group_refs: Vec<String> = r
-            .groups
-            .iter()
-            .filter(|g| g.state.is_some())
-            .filter_map(|g| group_ref(&mut algs, g.group))
-            .collect();
-        let mut cert_refs = Vec::new();
-        for c in &r.certificates {
-            let cert = &c.cert;
-            let sig_ref = algs.add(
-                &cert.signature.algorithm,
-                "signature",
-                level(cert.signature.status, 5),
-                Some(&cert.signature.oid),
-            );
-            let key_alg = algs.add(
-                &cert.key.algorithm,
-                "signature",
-                level(cert.key.status, 5),
-                Some(&cert.key.oid),
-            );
-            let key_ref = format!("crypto/key/{}", cert.sha256);
-            let cert_ref = format!("crypto/certificate/{}", cert.sha256);
-            if !seen.insert(cert_ref.clone()) {
+impl Bom {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// One report per leg. Each leg's protocol entries name the address they
+    /// were seen on.
+    pub fn tls(&mut self, tls: &[TlsReport]) {
+        let Self {
+            algs,
+            components,
+            dependencies,
+            seen,
+        } = self;
+        for r in tls.iter().filter(|r| r.reachable()) {
+            let (leg, on) = match (r.family, r.addr) {
+                (Some(f), Some(a)) => (
+                    format!("{}:{}/{}", r.host, r.port, a.ip()),
+                    format!("{}:{} ({} {})", r.host, r.port, f.label(), a.ip()),
+                ),
+                _ => (format!("{}:{}", r.host, r.port), format!("{}:{}", r.host, r.port)),
+            };
+            let group_refs: Vec<String> = r
+                .groups
+                .iter()
+                .filter(|g| g.state.is_some())
+                .filter_map(|g| group_ref(algs, g.group))
+                .collect();
+            let mut cert_refs = Vec::new();
+            for c in &r.certificates {
+                let cert = &c.cert;
+                let sig_ref = algs.add(
+                    &cert.signature.algorithm,
+                    "signature",
+                    level(cert.signature.status, 5),
+                    Some(&cert.signature.oid),
+                );
+                let key_alg = algs.add(
+                    &cert.key.algorithm,
+                    "signature",
+                    level(cert.key.status, 5),
+                    Some(&cert.key.oid),
+                );
+                let key_ref = format!("crypto/key/{}", cert.sha256);
+                let cert_ref = format!("crypto/certificate/{}", cert.sha256);
+                if !seen.insert(cert_ref.clone()) {
+                    cert_refs.push(cert_ref);
+                    continue;
+                }
+                let mut key_props = json!({ "type": "public-key", "algorithmRef": key_alg });
+                if let (Some(bits), Some(m)) = (cert.key.bits, key_props.as_object_mut()) {
+                    m.insert("size".into(), json!(bits));
+                }
+                components.push(json!({
+                    "type": "cryptographic-asset",
+                    "bom-ref": key_ref,
+                    "name": format!("{} public key", cert.key.algorithm),
+                    "cryptoProperties": { "assetType": "related-crypto-material", "relatedCryptoMaterialProperties": key_props }
+                }));
+                components.push(json!({
+                    "type": "cryptographic-asset",
+                    "bom-ref": cert_ref,
+                    "name": cert.subject,
+                    "cryptoProperties": {
+                        "assetType": "certificate",
+                        "certificateProperties": {
+                            "subjectName": cert.subject,
+                            "issuerName": cert.issuer,
+                            "notValidBefore": rfc3339(cert.not_before),
+                            "notValidAfter": rfc3339(cert.not_after),
+                            "signatureAlgorithmRef": sig_ref,
+                            "subjectPublicKeyRef": key_ref,
+                            "certificateFormat": "X.509",
+                            "certificateExtension": "der"
+                        }
+                    }
+                }));
+                dependencies.push(json!({ "ref": cert_ref, "dependsOn": [sig_ref, key_ref] }));
                 cert_refs.push(cert_ref);
-                continue;
             }
-            let mut key_props = json!({ "type": "public-key", "algorithmRef": key_alg });
-            if let (Some(bits), Some(m)) = (cert.key.bits, key_props.as_object_mut()) {
-                m.insert("size".into(), json!(bits));
-            }
-            components.push(json!({
-                "type": "cryptographic-asset",
-                "bom-ref": key_ref,
-                "name": format!("{} public key", cert.key.algorithm),
-                "cryptoProperties": { "assetType": "related-crypto-material", "relatedCryptoMaterialProperties": key_props }
-            }));
-            components.push(json!({
-                "type": "cryptographic-asset",
-                "bom-ref": cert_ref,
-                "name": cert.subject,
-                "cryptoProperties": {
-                    "assetType": "certificate",
-                    "certificateProperties": {
-                        "subjectName": cert.subject,
-                        "issuerName": cert.issuer,
-                        "notValidBefore": rfc3339(cert.not_before),
-                        "notValidAfter": rfc3339(cert.not_after),
-                        "signatureAlgorithmRef": sig_ref,
-                        "subjectPublicKeyRef": key_ref,
-                        "certificateFormat": "X.509",
-                        "certificateExtension": "der"
-                    }
-                }
-            }));
-            dependencies.push(json!({ "ref": cert_ref, "dependsOn": [sig_ref, key_ref] }));
-            cert_refs.push(cert_ref);
-        }
 
-        for v in r
-            .versions
-            .iter()
-            .filter(|v| v.support == VersionSupport::Supported)
-        {
-            let suites: Vec<Value> = r
-                .suites
+            for v in r
+                .versions
                 .iter()
-                .filter(|s| s.version == v.version)
-                .flat_map(|s| s.accepted.iter())
-                .filter_map(|a| CipherSuite::by_code(a.code))
-                .map(|s| {
-                    let mut refs = suite_algorithms(&mut algs, s);
-                    if s.is_tls13() {
-                        refs.extend(group_refs.iter().cloned());
-                    }
-                    json!({
-                        "name": s.name,
-                        "algorithms": refs,
-                        "identifiers": [format!("0x{:02X}", s.code >> 8), format!("0x{:02X}", s.code & 0xFF)]
+                .filter(|v| v.support == VersionSupport::Supported)
+            {
+                let suites: Vec<Value> = r
+                    .suites
+                    .iter()
+                    .filter(|s| s.version == v.version)
+                    .flat_map(|s| s.accepted.iter())
+                    .filter_map(|a| CipherSuite::by_code(a.code))
+                    .map(|s| {
+                        let mut refs = suite_algorithms(algs, s);
+                        if s.is_tls13() {
+                            refs.extend(group_refs.iter().cloned());
+                        }
+                        json!({
+                            "name": s.name,
+                            "algorithms": refs,
+                            "identifiers": [format!("0x{:02X}", s.code >> 8), format!("0x{:02X}", s.code & 0xFF)]
+                        })
                     })
-                })
-                .collect();
-            let proto_ref = format!("crypto/protocol/tls/{leg}/{}", version_label(v.version));
-            let mut depends: Vec<String> = suites
-                .iter()
-                .filter_map(|s| s.get("algorithms").and_then(Value::as_array))
-                .flatten()
-                .filter_map(|a| a.as_str().map(str::to_owned))
-                .collect();
-            depends.sort();
-            depends.dedup();
-            depends.extend(cert_refs.iter().cloned());
-            components.push(json!({
-                "type": "cryptographic-asset",
-                "bom-ref": proto_ref,
-                "name": format!("TLS {} on {on}", version_label(v.version)),
-                "cryptoProperties": {
-                    "assetType": "protocol",
-                    "protocolProperties": {
-                        "type": "tls",
-                        "version": version_label(v.version),
-                        "cipherSuites": suites
+                    .collect();
+                let proto_ref = format!("crypto/protocol/tls/{leg}/{}", version_label(v.version));
+                let mut depends: Vec<String> = suites
+                    .iter()
+                    .filter_map(|s| s.get("algorithms").and_then(Value::as_array))
+                    .flatten()
+                    .filter_map(|a| a.as_str().map(str::to_owned))
+                    .collect();
+                depends.sort();
+                depends.dedup();
+                depends.extend(cert_refs.iter().cloned());
+                components.push(json!({
+                    "type": "cryptographic-asset",
+                    "bom-ref": proto_ref,
+                    "name": format!("TLS {} on {on}", version_label(v.version)),
+                    "cryptoProperties": {
+                        "assetType": "protocol",
+                        "protocolProperties": {
+                            "type": "tls",
+                            "version": version_label(v.version),
+                            "cipherSuites": suites
+                        }
                     }
-                }
-            }));
-            dependencies.push(json!({ "ref": proto_ref, "dependsOn": depends }));
+                }));
+                dependencies.push(json!({ "ref": proto_ref, "dependsOn": depends }));
+            }
         }
     }
 
-    if let Some(s) = ssh {
+    pub fn ssh(&mut self, s: &SshServer) {
+        let Self {
+            algs,
+            components,
+            dependencies,
+            ..
+        } = self;
         let mut refs = Vec::new();
         for k in s
             .kexinit
@@ -308,24 +333,273 @@ pub fn cbom(tls: &[TlsReport], ssh: Option<&SshServer>, serial: &str, timestamp:
         dependencies.push(json!({ "ref": proto_ref, "dependsOn": refs }));
     }
 
-    components.extend(algs.0.into_values());
-    json!({
-        "bomFormat": "CycloneDX",
-        "specVersion": "1.6",
-        "serialNumber": format!("urn:uuid:{serial}"),
-        "version": 1,
-        "metadata": {
-            "timestamp": timestamp,
-            "tools": { "components": [{
-                "type": "application",
-                "name": "qshift",
-                "version": env!("CARGO_PKG_VERSION"),
-                "publisher": "Implemit Pty Ltd"
-            }]}
-        },
-        "components": components,
-        "dependencies": dependencies
-    })
+    /// The transforms an IKEv2 gateway accepted, as one protocol asset.
+    pub fn ike(&mut self, r: &IkeReport) {
+        if !r.answered {
+            return;
+        }
+        let (leg, on) = match r.address {
+            Some(a) => (
+                format!("{}:{}/{}", r.host, r.port, a.ip()),
+                format!("{}:{} ({})", r.host, r.port, a.ip()),
+            ),
+            None => (format!("{}:{}", r.host, r.port), format!("{}:{}", r.host, r.port)),
+        };
+        let mut refs = |kinds: &[Kind]| -> Vec<String> {
+            kinds
+                .iter()
+                .flat_map(|k| r.accepted(*k))
+                .map(|a| {
+                    let (name, primitive, lvl) = ike_algorithm(a);
+                    self.algs.add(name, primitive, lvl, None)
+                })
+                .collect()
+        };
+        let encr = refs(&[Kind::Encryption]);
+        let prf = refs(&[Kind::Prf]);
+        let integ = refs(&[Kind::Integrity]);
+        let ke = refs(&[Kind::KeyExchange, Kind::AdditionalKeyExchange]);
+        let mut depends: Vec<String> = encr
+            .iter()
+            .chain(&prf)
+            .chain(&integ)
+            .chain(&ke)
+            .cloned()
+            .collect();
+        depends.sort();
+        depends.dedup();
+        let proto_ref = format!("crypto/protocol/ike/{leg}");
+        self.components.push(json!({
+            "type": "cryptographic-asset",
+            "bom-ref": proto_ref,
+            "name": format!("IKEv2 on {on}"),
+            "cryptoProperties": {
+                "assetType": "protocol",
+                "protocolProperties": {
+                    "type": "ike",
+                    "version": "2",
+                    "ikev2TransformTypes": { "encr": encr, "prf": prf, "integ": integ, "ke": ke }
+                }
+            }
+        }));
+        self.dependencies
+            .push(json!({ "ref": proto_ref, "dependsOn": depends }));
+    }
+
+    /// A zone's DNSKEYs, with the digest algorithms of the DS records that name them.
+    pub fn dnssec(&mut self, p: &DnssecPosture) {
+        let Some(zone) = p.zone.as_deref() else {
+            return;
+        };
+        for k in p.keys.iter().filter(|k| !k.revoked) {
+            let alg = self.algs.add(k.algorithm_name, "signature", 0, None);
+            let key_ref = format!("crypto/key/dnskey/{zone}/{}/{}", k.algorithm, k.key_tag);
+            if !self.seen.insert(key_ref.clone()) {
+                continue;
+            }
+            let mut depends = vec![alg.clone()];
+            for d in
+                p.ds.iter()
+                    .filter(|d| d.key_tag == k.key_tag && d.algorithm == k.algorithm)
+            {
+                let lvl = match d.digest_type {
+                    2 => 2,
+                    4 => 4,
+                    _ => 0,
+                };
+                depends.push(self.algs.add(d.digest_name, "hash", lvl, None));
+            }
+            depends.sort();
+            depends.dedup();
+            self.key(
+                &key_ref,
+                &format!("DNSKEY {} {} for {zone}", k.role, k.key_tag),
+                &alg,
+                k.bits.map(u64::from),
+                None,
+            );
+            self.dependencies
+                .push(json!({ "ref": key_ref, "dependsOn": depends }));
+        }
+    }
+
+    /// The keys an OpenID provider publishes. Publication does not show which
+    /// one signs today, so no key is marked active.
+    pub fn oidc(&mut self, p: &OidcPosture) {
+        let source = p
+            .jwks_uri
+            .as_deref()
+            .or(p.issuer.as_deref())
+            .unwrap_or("jwks")
+            .to_owned();
+        for (i, k) in p.keys.iter().enumerate() {
+            let name = if k.algorithm.starts_with("RSA-") {
+                "RSA"
+            } else {
+                k.algorithm.as_str()
+            };
+            let primitive = match (k.purpose.as_deref(), k.kty.as_str()) {
+                (Some("enc"), "RSA") => "pke",
+                (Some("enc"), _) => "key-agree",
+                _ => "signature",
+            };
+            let alg = self
+                .algs
+                .add(name, primitive, level(k.status, pq_level(name)), None);
+            let id = k.kid.clone().unwrap_or_else(|| i.to_string());
+            let key_ref = format!("crypto/key/jwk/{source}/{id}");
+            if !self.seen.insert(key_ref.clone()) {
+                continue;
+            }
+            self.key(
+                &key_ref,
+                &format!("JWK {}", k.label()),
+                &alg,
+                k.bits.map(u64::from),
+                k.cert.as_ref().map(|c| c.not_after),
+            );
+            self.dependencies
+                .push(json!({ "ref": key_ref, "dependsOn": [alg] }));
+        }
+    }
+
+    /// The certificates in a SAML metadata document.
+    pub fn saml(&mut self, m: &SamlMetadata) {
+        for k in &m.keys {
+            let alg = self.algs.add(
+                &k.algorithm,
+                "signature",
+                level(k.status, pq_level(&k.algorithm)),
+                None,
+            );
+            let key_ref = format!("crypto/key/{}", k.sha256);
+            let cert_ref = format!("crypto/certificate/{}", k.sha256);
+            if !self.seen.insert(cert_ref.clone()) {
+                continue;
+            }
+            self.key(
+                &key_ref,
+                &format!("{} public key", k.algorithm),
+                &alg,
+                k.bits.and_then(|b| u64::try_from(b).ok()),
+                None,
+            );
+            self.components.push(json!({
+                "type": "cryptographic-asset",
+                "bom-ref": cert_ref,
+                "name": k.subject,
+                "cryptoProperties": {
+                    "assetType": "certificate",
+                    "certificateProperties": {
+                        "subjectName": k.subject,
+                        "notValidAfter": rfc3339(k.not_after),
+                        "subjectPublicKeyRef": key_ref,
+                        "certificateFormat": "X.509",
+                        "certificateExtension": "der"
+                    }
+                }
+            }));
+            self.dependencies
+                .push(json!({ "ref": cert_ref, "dependsOn": [key_ref] }));
+        }
+    }
+
+    /// A public key asset.
+    fn key(&mut self, key_ref: &str, name: &str, alg: &str, bits: Option<u64>, expires: Option<i64>) {
+        let mut props = json!({ "type": "public-key", "algorithmRef": alg });
+        if let Some(m) = props.as_object_mut() {
+            if let Some(b) = bits {
+                m.insert("size".into(), json!(b));
+            }
+            if let Some(t) = expires {
+                m.insert("expirationDate".into(), json!(rfc3339(t)));
+            }
+        }
+        self.components.push(json!({
+            "type": "cryptographic-asset",
+            "bom-ref": key_ref,
+            "name": name,
+            "cryptoProperties": { "assetType": "related-crypto-material", "relatedCryptoMaterialProperties": props }
+        }));
+    }
+
+    /// `serial` is a UUID (without the `urn:uuid:` prefix) and `timestamp` an
+    /// RFC 3339 time, both supplied by the caller so output is testable.
+    pub fn finish(self, serial: &str, timestamp: &str) -> Value {
+        let Self {
+            algs,
+            mut components,
+            dependencies,
+            ..
+        } = self;
+        components.extend(algs.0.into_values());
+        json!({
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.6",
+            "serialNumber": format!("urn:uuid:{serial}"),
+            "version": 1,
+            "metadata": {
+                "timestamp": timestamp,
+                "tools": { "components": [{
+                    "type": "application",
+                    "name": "qshift",
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "publisher": "Implemit Pty Ltd"
+                }]}
+            },
+            "components": components,
+            "dependencies": dependencies
+        })
+    }
+}
+
+/// NIST category of a post-quantum algorithm named like ML-DSA-65 or ML-KEM-768.
+fn pq_level(name: &str) -> u8 {
+    if name.contains("87") || name.contains("1024") {
+        5
+    } else if name.contains("65") || name.contains("768") {
+        3
+    } else if name.contains("44") {
+        2
+    } else {
+        1
+    }
+}
+
+/// CBOM name, primitive and NIST level of an IKE transform, using the TLS
+/// names where the algorithm is the same so the two share one asset.
+fn ike_algorithm(a: &IkeAlgorithm) -> (&'static str, &'static str, u8) {
+    match (a.kind, a.id, a.key_bits) {
+        (Kind::Encryption, 2, _) => ("DES-CBC", "block-cipher", 0),
+        (Kind::Encryption, 3, _) => ("3DES-EDE-CBC", "block-cipher", 0),
+        (Kind::Encryption, 12, Some(128)) => ("AES-128-CBC", "block-cipher", 1),
+        (Kind::Encryption, 12, _) => ("AES-256-CBC", "block-cipher", 5),
+        (Kind::Encryption, 20, Some(128)) => ("AES-128-GCM", "ae", 1),
+        (Kind::Encryption, 20, _) => ("AES-256-GCM", "ae", 5),
+        (Kind::Encryption, 28, _) => ("ChaCha20-Poly1305", "ae", 5),
+        (Kind::Prf | Kind::Integrity, 5 | 12, _) => (a.name, "mac", 2),
+        (Kind::Prf | Kind::Integrity, 6 | 13, _) => (a.name, "mac", 4),
+        (Kind::Prf | Kind::Integrity, 7 | 14, _) => (a.name, "mac", 5),
+        (Kind::Prf | Kind::Integrity, _, _) => (a.name, "mac", 0),
+        (Kind::KeyExchange, 19, _) => ("secp256r1", "key-agree", 0),
+        (Kind::KeyExchange, 20, _) => ("secp384r1", "key-agree", 0),
+        (Kind::KeyExchange, 21, _) => ("secp521r1", "key-agree", 0),
+        (Kind::KeyExchange, 31, _) => ("x25519", "key-agree", 0),
+        (Kind::KeyExchange, 32, _) => ("x448", "key-agree", 0),
+        (Kind::KeyExchange, _, _) => (a.name, "key-agree", 0),
+        (Kind::AdditionalKeyExchange, _, _) => (a.name, "kem", pq_level(a.name)),
+        (Kind::Encryption, _, _) => (a.name, "block-cipher", 0),
+    }
+}
+
+/// The CBOM for one host's TLS legs and, optionally, its SSH server.
+pub fn cbom(tls: &[TlsReport], ssh: Option<&SshServer>, serial: &str, timestamp: &str) -> Value {
+    let mut b = Bom::new();
+    b.tls(tls);
+    if let Some(s) = ssh {
+        b.ssh(s);
+    }
+    b.finish(serial, timestamp)
 }
 
 /// Unix seconds as RFC 3339 UTC.
@@ -546,6 +820,15 @@ mod tests {
             ] {
                 used.extend(cp.pointer(p).and_then(Value::as_str).map(str::to_owned));
             }
+            for t in ["encr", "prf", "integ", "ke"] {
+                used.extend(
+                    cp.pointer(&format!("/protocolProperties/ikev2TransformTypes/{t}"))
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|x| x.as_str().map(str::to_owned)),
+                );
+            }
             for s in cp
                 .pointer("/protocolProperties/cipherSuites")
                 .and_then(Value::as_array)
@@ -612,15 +895,195 @@ mod tests {
             1
         );
         if let Ok(path) = std::env::var("QSHIFT_CBOM_SAMPLE") {
-            let ssh = ssh_sample();
-            let full = cbom(
-                std::slice::from_ref(&r),
-                Some(&ssh),
-                "00000000-0000-4000-8000-000000000002",
-                "2026-12-04T00:00:00Z",
-            );
+            // Every source, for the CycloneDX schema check in CI.
+            let mut b = Bom::new();
+            b.tls(std::slice::from_ref(&r));
+            b.ssh(&ssh_sample());
+            b.ike(&ike_sample());
+            b.dnssec(&dnssec_sample());
+            b.oidc(&oidc_sample());
+            b.saml(&saml_sample());
+            let full = b.finish("00000000-0000-4000-8000-000000000002", "2026-12-04T00:00:00Z");
+            assert_refs_resolve(&full);
             assert!(std::fs::write(path, full.to_string()).is_ok());
         }
+    }
+
+    fn ike_sample() -> IkeReport {
+        use crate::ike::{AlgorithmResult, ENCRYPTION, GROUPS, ML_KEM, Outcome, PRFS};
+        let accepted = |a: IkeAlgorithm| AlgorithmResult {
+            algorithm: a,
+            outcome: Outcome::Accepted,
+        };
+        IkeReport {
+            host: "vpn.example.com".to_owned(),
+            port: 500,
+            address: "192.0.2.7:500".parse().ok(),
+            answered: true,
+            chosen: Vec::new(),
+            signature_hashes: Vec::new(),
+            intermediate: true,
+            results: vec![
+                accepted(ENCRYPTION[5]),
+                accepted(ENCRYPTION[1]),
+                accepted(PRFS[3]),
+                accepted(GROUPS[12]),
+                accepted(ML_KEM[1]),
+                AlgorithmResult {
+                    algorithm: GROUPS[1],
+                    outcome: Outcome::Refused,
+                },
+            ],
+            errors: Vec::new(),
+        }
+    }
+
+    fn dnssec_sample() -> DnssecPosture {
+        use crate::dnssec::{DsView, KeyView, ZoneState};
+        let key = |role, key_tag, bits| KeyView {
+            role,
+            key_tag,
+            algorithm: 8,
+            algorithm_name: "RSASHA256",
+            bits,
+            revoked: false,
+        };
+        DnssecPosture {
+            domain: "example.com".to_owned(),
+            zone: Some("example.com".to_owned()),
+            state: ZoneState::Validated,
+            keys: vec![key("KSK", 100, Some(2048)), key("ZSK", 200, Some(1024))],
+            ds: vec![DsView {
+                key_tag: 100,
+                algorithm: 8,
+                algorithm_name: "RSASHA256",
+                digest_type: 1,
+                digest_name: "SHA-1",
+            }],
+            errors: Vec::new(),
+        }
+    }
+
+    fn oidc_sample() -> OidcPosture {
+        use crate::oidc::{JwkCert, JwkView};
+        let jwk = |kid: &str, kty: &str, algorithm: &str, bits, status| JwkView {
+            kid: Some(kid.to_owned()),
+            kty: kty.to_owned(),
+            alg: None,
+            purpose: Some("sig".to_owned()),
+            key_ops: Vec::new(),
+            algorithm: algorithm.to_owned(),
+            bits,
+            status,
+            private_members: Vec::new(),
+            cert: Some(JwkCert {
+                subject: "CN=idp".to_owned(),
+                not_after: 1_800_000_000,
+            }),
+            active_use: "unknown",
+        };
+        OidcPosture {
+            issuer: Some("https://idp.example.com".to_owned()),
+            discovery_url: None,
+            discovery: None,
+            jwks_uri: Some("https://idp.example.com/jwks".to_owned()),
+            jwks_read: true,
+            keys: vec![
+                jwk(
+                    "a",
+                    "RSA",
+                    "RSA-2048",
+                    Some(2048),
+                    QuantumStatus::QuantumVulnerable,
+                ),
+                jwk("b", "AKP", "ML-DSA-65", None, QuantumStatus::QuantumResistant),
+            ],
+            errors: Vec::new(),
+        }
+    }
+
+    fn saml_sample() -> SamlMetadata {
+        use crate::saml::SamlKey;
+        SamlMetadata {
+            entities: vec!["https://idp.example.com".to_owned()],
+            keys: vec![SamlKey {
+                entity_id: "https://idp.example.com".to_owned(),
+                role: "IDPSSODescriptor".to_owned(),
+                purpose: "signing".to_owned(),
+                subject: "CN=idp.example.com".to_owned(),
+                algorithm: "RSA".to_owned(),
+                bits: Some(2048),
+                status: QuantumStatus::QuantumVulnerable,
+                not_after: 1_800_000_000,
+                sha256: "cd".repeat(32),
+                active_use: "unknown",
+            }],
+            signature_methods: Vec::new(),
+            digest_methods: Vec::new(),
+            valid_until: None,
+            unreadable: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn every_source_lands_in_one_bom() {
+        let mut b = Bom::new();
+        b.tls(&[tls_sample()]);
+        b.ike(&ike_sample());
+        b.dnssec(&dnssec_sample());
+        b.oidc(&oidc_sample());
+        b.saml(&saml_sample());
+        // A second read of the same metadata adds nothing.
+        b.saml(&saml_sample());
+        let bom = b.finish("00000000-0000-4000-8000-000000000004", "2026-12-04T00:00:00Z");
+        assert_refs_resolve(&bom);
+        let comps = bom["components"].as_array().cloned().unwrap_or_default();
+        let named = |n: &str| comps.iter().filter(|c| c["name"] == n).count();
+
+        let ike = comps
+            .iter()
+            .find(|c| c["cryptoProperties"]["protocolProperties"]["type"] == "ike");
+        let t = ike.map(|c| c["cryptoProperties"]["protocolProperties"]["ikev2TransformTypes"].clone());
+        assert_eq!(
+            t,
+            Some(json!({
+                "encr": ["crypto/algorithm/aes-256-gcm", "crypto/algorithm/3des-ede-cbc"],
+                "prf": ["crypto/algorithm/hmac-sha2-384"],
+                "integ": [],
+                "ke": ["crypto/algorithm/x25519", "crypto/algorithm/ml-kem-768"]
+            }))
+        );
+        // IKE and TLS name AES-256-GCM, x25519 and 3DES the same way, so each is one asset.
+        assert_eq!(named("AES-256-GCM"), 1);
+        assert_eq!(named("x25519"), 1);
+        assert_eq!(named("ML-KEM-768"), 1);
+        assert_eq!(named("MODP-1024"), 0, "refused groups are not in use");
+
+        assert_eq!(named("DNSKEY KSK 100 for example.com"), 1);
+        assert_eq!(named("DNSKEY ZSK 200 for example.com"), 1);
+        assert_eq!(named("SHA-1"), 1);
+        let ml_dsa = comps.iter().find(|c| c["name"] == "ML-DSA-65");
+        assert_eq!(
+            ml_dsa.map(|c| c["cryptoProperties"]["algorithmProperties"]["nistQuantumSecurityLevel"].clone()),
+            Some(json!(3))
+        );
+        assert_eq!(named("CN=idp.example.com"), 1);
+        // The same certificate seen over TLS and in metadata is one asset.
+        let mut again = saml_sample();
+        if let Some(k) = again.keys.first_mut() {
+            k.sha256 = "ab".repeat(32);
+        }
+        let mut b = Bom::new();
+        b.tls(&[tls_sample()]);
+        let before = b.components.len();
+        b.saml(&again);
+        assert_eq!(b.components.len(), before);
+        assert!(
+            comps
+                .iter()
+                .all(|c| c["cryptoProperties"]["relatedCryptoMaterialProperties"]["state"].is_null()),
+            "published keys are never marked active"
+        );
     }
 
     #[test]

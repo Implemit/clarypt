@@ -10,8 +10,8 @@ use std::time::Duration;
 use qshift_core::{EvidenceState, FindingClass, TlsVersion};
 use qshift_egress::Policy;
 use qshift_net::{
-    Finding, IpFamily, TlsOptions, confirm_ssh, probe_ssh, scan_tls, scan_tls_legs, ssh_findings,
-    tls_findings,
+    Finding, IpFamily, TlsOptions, confirm_ssh, ike_findings, probe_ssh, scan_tls, scan_tls_legs,
+    ssh_findings, tls_findings,
 };
 use qshift_tls::Starttls;
 
@@ -21,6 +21,11 @@ const SSH_MODERN: &str = "172.30.77.20";
 const SSH_LEGACY: &str = "172.30.77.21";
 const MYSQL: &str = "172.30.77.30";
 const RDP: &str = "172.30.77.31";
+const IKE_MODERN: &str = "172.30.77.40";
+const IKE_LEGACY: &str = "172.30.77.41";
+const SMTP: &str = "172.30.77.50";
+const LDAP: &str = "172.30.77.51";
+const POSTGRES: &str = "172.30.77.52";
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -180,6 +185,122 @@ async fn rdp_negotiates_then_completes_tls() -> TestResult {
         fix_now(&tls_findings(&r)),
         ["tls.suite.no-forward-secrecy", "tls.cert.untrusted"]
     );
+    Ok(())
+}
+
+fn ike_opts() -> qshift_net::ike::IkeOptions {
+    qshift_net::ike::IkeOptions {
+        pause: Duration::from_millis(5),
+        ..Default::default()
+    }
+}
+
+fn accepted(r: &qshift_net::ike::IkeReport, kind: qshift_net::ike::Kind) -> Vec<&'static str> {
+    r.accepted(kind).map(|a| a.name).collect()
+}
+
+#[tokio::test]
+async fn ike_modern_picks_ml_kem() -> TestResult {
+    if !enabled() {
+        return Ok(());
+    }
+    use qshift_net::ike::{Kind, scan_ike};
+    let r = scan_ike(&policy()?, IKE_MODERN, &ike_opts()).await;
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    let chosen: Vec<&str> = r.chosen.iter().map(|a| a.name).collect();
+    assert_eq!(
+        chosen,
+        ["AES-GCM-256", "HMAC-SHA2-384", "Curve25519", "ML-KEM-768"]
+    );
+    assert!(r.intermediate);
+    assert_eq!(accepted(&r, Kind::Encryption), ["AES-GCM-256"]);
+    assert_eq!(accepted(&r, Kind::Prf), ["HMAC-SHA2-384"]);
+    assert!(accepted(&r, Kind::Integrity).is_empty());
+    assert_eq!(accepted(&r, Kind::KeyExchange), ["ECP-384", "Curve25519"]);
+    assert_eq!(accepted(&r, Kind::AdditionalKeyExchange), ["ML-KEM-768"]);
+    assert!(ike_findings(&r).is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn ike_legacy_shows_every_planted_weakness() -> TestResult {
+    if !enabled() {
+        return Ok(());
+    }
+    use qshift_net::ike::{Kind, scan_ike};
+    let r = scan_ike(&policy()?, IKE_LEGACY, &ike_opts()).await;
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert_eq!(accepted(&r, Kind::Encryption), ["3DES", "AES-CBC-128"]);
+    assert_eq!(
+        accepted(&r, Kind::KeyExchange),
+        ["MODP-1024", "MODP-1536", "MODP-2048"]
+    );
+    assert!(accepted(&r, Kind::AdditionalKeyExchange).is_empty());
+    assert_eq!(
+        controls(&ike_findings(&r)),
+        [
+            "ike.kex.weak-group",
+            "ike.encr.weak",
+            "ike.hash.weak",
+            "ike.kex.no-pq"
+        ]
+    );
+    Ok(())
+}
+
+/// Real servers behind each plaintext opening, on their packaged defaults.
+#[tokio::test]
+async fn starttls_servers_on_their_defaults() -> TestResult {
+    if !enabled() {
+        return Ok(());
+    }
+    let cases: [(&str, u16, Starttls, TlsVersion, &[&str]); 3] = [
+        // Postfix's opportunistic TLS keeps TLS 1.0 and anonymous DH suites,
+        // which OpenSSL pairs with a 1024-bit group.
+        (
+            SMTP,
+            25,
+            Starttls::Smtp,
+            TlsVersion::Tls10,
+            &[
+                "tls.version.deprecated",
+                "tls.suite.broken",
+                "tls.suite.no-forward-secrecy",
+                "tls.kex.weak-params",
+                "tls.cert.untrusted",
+            ],
+        ),
+        // OpenLDAP takes OpenSSL 3.5's groups, so the hybrid group is offered.
+        (
+            LDAP,
+            389,
+            Starttls::Ldap,
+            TlsVersion::Tls12,
+            &["tls.suite.no-forward-secrecy", "tls.cert.untrusted"],
+        ),
+        // PostgreSQL 18 sets ssl_groups to X25519 and P-256.
+        (
+            POSTGRES,
+            5432,
+            Starttls::Postgres,
+            TlsVersion::Tls12,
+            &[
+                "tls.kex.no-pq",
+                "tls.suite.no-forward-secrecy",
+                "tls.cert.untrusted",
+            ],
+        ),
+    ];
+    for (host, port, proto, lowest, want) in cases {
+        let mut o = opts();
+        o.port = port;
+        o.starttls = Some(proto);
+        let r = scan_tls(&policy()?, host, &o).await;
+        assert!(r.errors.is_empty(), "{proto:?}: {:?}", r.errors);
+        assert!(r.supports(TlsVersion::Tls13) && r.supports(lowest), "{proto:?}");
+        assert_eq!(r.certificates.len(), 1, "{proto:?}");
+        assert_eq!(fix_now(&tls_findings(&r)), want, "{proto:?}");
+    }
     Ok(())
 }
 

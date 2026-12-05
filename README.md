@@ -12,6 +12,7 @@ qshift mail example.com
 qshift dnssec example.com
 qshift oidc https://accounts.example.com
 qshift saml https://idp.example.com/metadata
+qshift ike vpn.example.com
 ```
 
 qshift connects to the server and tests what it really does. It does not trust what
@@ -23,7 +24,7 @@ the server says it supports.
 - **STARTTLS:** SMTP, IMAP, POP3, FTP, LDAP, PostgreSQL, MySQL and RDP (`--starttls rdp` runs the X.224 negotiation first).
 - **SSH:** key exchange, host keys, ciphers and MACs, and strict key exchange
   (Terrapin).
-- **CBOM:** `--cbom file.json` writes a CycloneDX 1.6 cryptographic bill of materials.
+- **CBOM:** `--cbom file.json` writes a CycloneDX 1.6 cryptographic bill of materials. It works with `scan`, `ike`, `dnssec`, `oidc` and `saml`. Nothing is written when nothing was assessed.
 - **Discover:** `qshift discover` lists a domain's TLS endpoints from DNS (A, MX, SRV)
   and Certificate Transparency. It connects to nothing.
 - **Mail:** `qshift mail` checks how other mail servers must deliver to a domain:
@@ -40,6 +41,10 @@ the server says it supports.
   the values.
 - **SAML:** `qshift saml` reads the certificates in a metadata document, its signature
   algorithms and its validUntil date.
+- **IKEv2:** `qshift ike` sends IKE_SA_INIT offers over UDP and lists the encryption,
+  PRF, integrity and Diffie-Hellman groups a VPN gateway accepts, and whether it
+  takes ML-KEM as an additional key exchange (RFC 9370). It stops before
+  authentication, so results are what the gateway selected.
 
 A JWKS or SAML metadata shows which keys are published, not which one signs tokens
 today, so every key is reported with active use unknown.
@@ -129,7 +134,7 @@ connections (`--pause-ms`, 50 by default).
 | `qshift-core` | Algorithm, cipher suite, group and SSH registries; evidence and finding types |
 | `qshift-egress` | The only outbound network path: destination policy and address checks |
 | `qshift-tls` | TLS ClientHello prober, enumeration, certificates, STARTTLS, rustls and OpenSSL confirmation |
-| `qshift-net` | Full TLS and SSH scans, findings and CBOM output |
+| `qshift-net` | TLS, SSH, IKEv2, DNSSEC, OIDC and SAML checks, findings and CBOM output |
 | `qshift` | The command-line tool |
 
 ## Development

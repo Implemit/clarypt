@@ -96,3 +96,10 @@ path = "fuzz_targets/saml_metadata.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "ike_reply"
+path = "fuzz_targets/ike_reply.rs"
+test = false
+doc = false
+bench = false

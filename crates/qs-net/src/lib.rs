@@ -10,6 +10,7 @@ pub mod discover;
 pub mod dnssec;
 pub mod findings;
 pub mod http;
+pub mod ike;
 pub mod mail;
 pub mod oidc;
 pub mod saml;
@@ -18,10 +19,11 @@ pub mod ssh;
 pub mod ssh_confirm;
 
 pub use findings::{
-    Finding, dnssec_findings, hsts_findings, legs_findings, mail_findings, oidc_findings, saml_findings,
-    ssh_findings, tls_findings,
+    Finding, dnssec_findings, hsts_findings, ike_findings, legs_findings, mail_findings, oidc_findings,
+    saml_findings, ssh_findings, tls_findings,
 };
 pub use http::{HstsCheck, HstsPolicy, HstsResult, check_hsts};
+pub use ike::{IkeOptions, IkeReport, scan_ike};
 pub use scan::{
     CertEvidence, ChainEvidence, GroupEvidence, IpFamily, TlsOptions, TlsReport, scan_tls, scan_tls_legs,
 };

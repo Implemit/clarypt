@@ -42,6 +42,8 @@ impl ScoreCategory {
             || control.starts_with("tls.kex.pq-unconfirmed")
             || control.starts_with("ssh.kex.no-pq")
             || control.starts_with("ssh.kex.pq-unconfirmed")
+            || control.starts_with("ike.kex.no-pq")
+            || control.starts_with("ike.kex.pq-not-preferred")
         {
             Self::FutureConfidentiality
         } else if control.starts_with("tls.cert.") || control.starts_with("ssh.hostkey.") {
@@ -274,6 +276,13 @@ mod tests {
         );
         assert_eq!(
             ScoreCategory::of_control("ssh.kex.broken"),
+            ScoreCategory::Current
+        );
+        for c in ["ike.kex.no-pq", "ike.kex.pq-not-preferred"] {
+            assert_eq!(ScoreCategory::of_control(c), ScoreCategory::FutureConfidentiality);
+        }
+        assert_eq!(
+            ScoreCategory::of_control("ike.kex.weak-group"),
             ScoreCategory::Current
         );
     }

@@ -68,6 +68,60 @@ services:
       interval: 1s
       retries: 30
 
+  ike-modern:
+    build: ./ike
+    command: ["modern"]
+    cap_add: [NET_ADMIN]
+    networks:
+      scan:
+        ipv4_address: 172.30.77.40
+    healthcheck: &ike
+      test: ["CMD-SHELL", "swanctl --list-conns | grep -q probe"]
+      interval: 1s
+      retries: 30
+
+  ike-legacy:
+    build: ./ike
+    command: ["legacy"]
+    cap_add: [NET_ADMIN]
+    networks:
+      scan:
+        ipv4_address: 172.30.77.41
+    healthcheck: *ike
+
+  smtp:
+    build: ./starttls
+    command: ["smtp"]
+    networks:
+      scan:
+        ipv4_address: 172.30.77.50
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "25"]
+      interval: 1s
+      retries: 30
+
+  ldap:
+    build: ./starttls
+    command: ["ldap"]
+    networks:
+      scan:
+        ipv4_address: 172.30.77.51
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "389"]
+      interval: 1s
+      retries: 30
+
+  pg-tls:
+    build: ./starttls
+    command: ["postgres"]
+    networks:
+      scan:
+        ipv4_address: 172.30.77.52
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "5432"]
+      interval: 1s
+      retries: 30
+
 networks:
   scan:
     ipam:
