@@ -5,13 +5,23 @@
 //! Each score uses open fix-now findings only. Ecosystem-blocked findings are counted
 //! apart as blocked exposure. Every score carries the coverage it rests on, and low
 //! coverage caps the grade, so one fixed endpoint cannot make an organisation look ready.
+//! An asset with no post-quantum key exchange at all scores F on future
+//! confidentiality, however few other findings it has: everything it carries today can
+//! be recorded and decrypted later.
 
 use serde::{Deserialize, Serialize};
 
 use crate::finding::{FindingClass, Severity};
 
 /// Bump when the weights or caps change, so stored reports can say which rules they used.
-pub const SCORE_POLICY_VERSION: &str = "score-2026-12";
+pub const SCORE_POLICY_VERSION: &str = "score-2026-12-2";
+
+/// Controls meaning an asset offers no post-quantum key exchange at all.
+const NO_PQ_KEX: [&str; 3] = ["tls.kex.no-pq", "ssh.kex.no-pq", "ike.kex.no-pq"];
+
+/// The most points an asset without post-quantum key exchange can keep on future
+/// confidentiality: the top of grade F.
+const NO_PQ_KEX_MAX_POINTS: u32 = 49;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -197,12 +207,16 @@ pub fn score(assessed: &[&str], scoped_assets: u32, findings: &[ScoredFinding<'_
             let per_asset: Vec<u32> = assessed
                 .iter()
                 .map(|asset| {
-                    let lost: u32 = relevant
-                        .iter()
-                        .filter(|f| f.asset == *asset)
-                        .map(|f| weight(f.severity))
-                        .sum();
-                    100u32.saturating_sub(lost)
+                    let mine = || relevant.iter().filter(|f| f.asset == *asset);
+                    let lost: u32 = mine().map(|f| weight(f.severity)).sum();
+                    let points = 100u32.saturating_sub(lost);
+                    let no_pq = category == ScoreCategory::FutureConfidentiality
+                        && mine().any(|f| NO_PQ_KEX.iter().any(|c| f.control.starts_with(c)));
+                    if no_pq {
+                        points.min(NO_PQ_KEX_MAX_POINTS)
+                    } else {
+                        points
+                    }
                 })
                 .collect();
             let total: u32 = per_asset.iter().sum();
@@ -309,7 +323,9 @@ mod tests {
         assert_eq!((current.points, current.grade), (Some(76), Some(Grade::C)));
         assert_eq!(current.worst_asset_points, Some(60));
         let future = cat(&card, ScoreCategory::FutureConfidentiality);
-        assert_eq!(future.points, Some(90));
+        // a has no post-quantum key exchange (capped at 49), b is clean: mean 74.
+        assert_eq!(future.points, Some(74));
+        assert_eq!(future.worst_asset_points, Some(49));
         assert_eq!(cat(&card, ScoreCategory::Authenticity).grade, Some(Grade::A));
     }
 
@@ -334,6 +350,36 @@ mod tests {
         let card = score(&["a"], 1, &findings);
         assert_eq!(card.blocked_exposure, 1);
         assert_eq!(cat(&card, ScoreCategory::Authenticity).points, Some(100));
+    }
+
+    #[test]
+    fn no_post_quantum_key_exchange_is_an_f() {
+        // One High alone would leave 80 points, a B. Without any post-quantum key
+        // exchange the asset is an F on future confidentiality, whatever else it has.
+        for control in ["tls.kex.no-pq", "ssh.kex.no-pq", "ike.kex.no-pq"] {
+            let card = score(&["a"], 1, &[f("a", control, Severity::High)]);
+            let future = cat(&card, ScoreCategory::FutureConfidentiality);
+            assert_eq!(
+                (future.points, future.grade),
+                (Some(49), Some(Grade::F)),
+                "{control}"
+            );
+            // The cap is for this score only.
+            assert_eq!(cat(&card, ScoreCategory::Current).grade, Some(Grade::A));
+        }
+        // Post-quantum offered but not preferred, or not confirmed, is not capped.
+        for control in ["ike.kex.pq-not-preferred", "tls.kex.pq-unconfirmed"] {
+            let card = score(&["a"], 1, &[f("a", control, Severity::Medium)]);
+            let future = cat(&card, ScoreCategory::FutureConfidentiality);
+            assert_eq!(future.points, Some(92), "{control}");
+        }
+        // An excepted or ecosystem-blocked finding is not open fix-now work.
+        let blocked = ScoredFinding {
+            class: FindingClass::EcosystemBlocked,
+            ..f("a", "ssh.kex.no-pq", Severity::High)
+        };
+        let card = score(&["a"], 1, &[blocked]);
+        assert_eq!(cat(&card, ScoreCategory::FutureConfidentiality).points, Some(100));
     }
 
     #[test]

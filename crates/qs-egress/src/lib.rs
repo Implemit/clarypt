@@ -305,7 +305,26 @@ impl HttpClient {
         for (name, value) in headers {
             req = req.header(*name, *value);
         }
-        let mut resp = req.send().await?;
+        self.read(req.send().await?).await
+    }
+
+    /// POST `fields` as `application/x-www-form-urlencoded`, with the same checks and
+    /// body limit as [`HttpClient::fetch`].
+    pub async fn post_form(&self, url: &str, fields: &[(&str, &str)]) -> Result<Response, EgressError> {
+        let url = Url::parse(url).map_err(|_| EgressError::NoHost)?;
+        check_url(&self.policy, &url)?;
+        let body = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(fields)
+            .finish();
+        let req = self
+            .inner
+            .post(url)
+            .header(reqwest::header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(body);
+        self.read(req.send().await?).await
+    }
+
+    async fn read(&self, mut resp: reqwest::Response) -> Result<Response, EgressError> {
         let status = resp.status();
         let headers = resp.headers().clone();
         let content_type = headers
