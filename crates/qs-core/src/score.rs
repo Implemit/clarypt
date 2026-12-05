@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::finding::{FindingClass, Severity};
 
 /// Bump when the weights or caps change, so stored reports can say which rules they used.
-pub const SCORE_POLICY_VERSION: &str = "score-2026-12-2";
+pub const SCORE_POLICY_VERSION: &str = "score-2026-12-3";
 
 /// Controls meaning an asset offers no post-quantum key exchange at all.
 const NO_PQ_KEX: [&str; 3] = ["tls.kex.no-pq", "ssh.kex.no-pq", "ike.kex.no-pq"];
@@ -164,13 +164,38 @@ const fn confidence(coverage_percent: u32, assessed: u32) -> Confidence {
     }
 }
 
+/// An assessed asset and the score categories its checks cover. A domain's mail
+/// posture, for one, says nothing about key exchange or certificates.
+#[derive(Debug, Clone, Copy)]
+pub struct Assessed<'a> {
+    pub asset: &'a str,
+    pub categories: &'a [ScoreCategory],
+}
+
+/// Score an organisation whose assessed assets each cover every category.
+pub fn score(assessed: &[&str], scoped_assets: u32, findings: &[ScoredFinding<'_>]) -> Scorecard {
+    let assessed: Vec<Assessed<'_>> = assessed
+        .iter()
+        .map(|asset| Assessed {
+            asset,
+            categories: &ScoreCategory::ALL,
+        })
+        .collect();
+    score_assessed(&assessed, scoped_assets, findings)
+}
+
 /// Score an organisation.
 ///
-/// `assessed` lists the assets whose latest scan assessed them. Each asset starts at
-/// 100 points per category and loses points for each open fix-now finding. A category's
-/// score is the mean over assessed assets. Findings on assets not in `assessed` are
-/// ignored for scoring, because their evidence is stale.
-pub fn score(assessed: &[&str], scoped_assets: u32, findings: &[ScoredFinding<'_>]) -> Scorecard {
+/// `assessed` lists the assets whose latest scan assessed them, with the categories
+/// that scan covers. Each asset starts at 100 points per category it covers and loses
+/// points for each open fix-now finding. A category's score is the mean over the
+/// assessed assets that cover it; with none, the category is not assessed. Findings on
+/// assets not in `assessed` are ignored for scoring, because their evidence is stale.
+pub fn score_assessed(
+    assessed: &[Assessed<'_>],
+    scoped_assets: u32,
+    findings: &[ScoredFinding<'_>],
+) -> Scorecard {
     let assessed_n = u32::try_from(assessed.len()).unwrap_or(u32::MAX);
     let coverage_percent = (assessed_n.min(scoped_assets).saturating_mul(100))
         .checked_div(scoped_assets)
@@ -186,15 +211,20 @@ pub fn score(assessed: &[&str], scoped_assets: u32, findings: &[ScoredFinding<'_
     let categories = ScoreCategory::ALL
         .iter()
         .map(|&category| {
+            let covering: Vec<&str> = assessed
+                .iter()
+                .filter(|a| a.categories.contains(&category))
+                .map(|a| a.asset)
+                .collect();
             let relevant: Vec<&ScoredFinding<'_>> = findings
                 .iter()
                 .filter(|f| {
                     f.class == FindingClass::FixNow && ScoreCategory::of_control(f.control) == category
                 })
-                .filter(|f| assessed.contains(&f.asset))
+                .filter(|f| covering.contains(&f.asset))
                 .collect();
             let open_fix_now = u32::try_from(relevant.len()).unwrap_or(u32::MAX);
-            if assessed.is_empty() {
+            if covering.is_empty() {
                 return CategoryScore {
                     category,
                     points: None,
@@ -204,7 +234,7 @@ pub fn score(assessed: &[&str], scoped_assets: u32, findings: &[ScoredFinding<'_
                     worst_asset_points: None,
                 };
             }
-            let per_asset: Vec<u32> = assessed
+            let per_asset: Vec<u32> = covering
                 .iter()
                 .map(|asset| {
                     let mine = || relevant.iter().filter(|f| f.asset == *asset);
@@ -220,7 +250,7 @@ pub fn score(assessed: &[&str], scoped_assets: u32, findings: &[ScoredFinding<'_
                 })
                 .collect();
             let total: u32 = per_asset.iter().sum();
-            let points = total / assessed_n.max(1);
+            let points = total / u32::try_from(covering.len()).unwrap_or(u32::MAX).max(1);
             let uncapped = Grade::from_points(points);
             let cap = coverage_cap(coverage_percent);
             let grade = uncapped.max(cap);
@@ -299,6 +329,37 @@ mod tests {
             ScoreCategory::of_control("ike.kex.weak-group"),
             ScoreCategory::Current
         );
+    }
+
+    #[test]
+    fn assets_count_only_in_the_categories_they_cover() {
+        let current = [ScoreCategory::Current];
+        let assessed = [
+            Assessed {
+                asset: "host",
+                categories: &ScoreCategory::ALL,
+            },
+            Assessed {
+                asset: "domain",
+                categories: &current,
+            },
+        ];
+        let findings = [
+            f("host", "tls.kex.no-pq", Severity::High),
+            f("domain", "mail.tls.not-enforced", Severity::Medium),
+        ];
+        let card = score_assessed(&assessed, 2, &findings);
+        let host_only = score(&["host"], 1, &findings[..1]);
+        let future = |c: &Scorecard| c.categories[1].points;
+        // The domain does not lift future confidentiality: same as the host alone.
+        assert_eq!(future(&card), future(&host_only));
+        // It does count for current weaknesses, with its own finding.
+        assert!(card.categories[0].points < Some(100));
+        assert_eq!(card.categories[0].open_fix_now, 1);
+        // A category no assessed asset covers is not graded.
+        let only_domain = score_assessed(&assessed[1..], 1, &[]);
+        assert!(only_domain.categories[1].points.is_none());
+        assert!(only_domain.categories[0].grade.is_some());
     }
 
     #[test]

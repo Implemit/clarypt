@@ -19,6 +19,9 @@ pub use finding::{
     CoverageState, FindingClass, FindingStatus, ProbeRef, RetestDecision, RetestOutcome, Severity,
     decide_retest,
 };
-pub use score::{CategoryScore, Confidence, Grade, ScoreCategory, Scorecard, ScoredFinding, score};
+pub use score::{
+    Assessed, CategoryScore, Confidence, Grade, ScoreCategory, Scorecard, ScoredFinding, score,
+    score_assessed,
+};
 pub use suite::{Auth, Cipher, CipherSuite, Kex, Mac};
 pub use tls::{NamedGroup, TlsVersion};
