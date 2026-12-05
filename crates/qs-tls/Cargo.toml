@@ -14,8 +14,8 @@ readme.workspace = true
 workspace = true
 
 [dependencies]
-qshift-core = { path = "../qs-core", version = "0.1.1" }
-qshift-egress = { path = "../qs-egress", version = "0.1.1" }
+qshift-core = { path = "../qs-core", version = "0.2.0" }
+qshift-egress = { path = "../qs-egress", version = "0.2.0" }
 getrandom = "0.4.3"
 rustls = { version = "0.23.47", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
