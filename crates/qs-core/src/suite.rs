@@ -6,11 +6,11 @@
 //! parts are [`Kex::Negotiated`] and [`Auth::Negotiated`] here and are never
 //! inferred from the suite.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::algorithm::{Primitive, QuantumStatus};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kex {
     /// TLS 1.3: taken from the negotiated group.
@@ -24,7 +24,7 @@ pub enum Kex {
     Ecdh,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Auth {
     /// TLS 1.3: taken from the certificate and the handshake signature.
@@ -36,7 +36,7 @@ pub enum Auth {
     Anon,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Cipher {
     Aes128Gcm,
@@ -61,7 +61,7 @@ pub enum Cipher {
     Null,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mac {
     /// Integrity comes from the AEAD cipher.
@@ -72,11 +72,12 @@ pub enum Mac {
     Sha384,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "SuiteCode")]
 pub struct CipherSuite {
     pub code: u16,
     /// IANA name.
-    pub name: &'static str,
+    pub name: crate::TableName,
     pub kex: Kex,
     pub auth: Auth,
     pub cipher: Cipher,
@@ -194,6 +195,23 @@ const fn rank(s: QuantumStatus) -> u8 {
         QuantumStatus::QuantumWeakened => 2,
         QuantumStatus::Hybrid => 3,
         QuantumStatus::QuantumResistant => 4,
+    }
+}
+
+/// A stored suite is read back by its code; the rest comes from the registry,
+/// so a report cannot name a suite this build does not know.
+#[derive(Deserialize)]
+struct SuiteCode {
+    code: u16,
+}
+
+impl TryFrom<SuiteCode> for CipherSuite {
+    type Error = String;
+
+    fn try_from(c: SuiteCode) -> Result<Self, String> {
+        Self::by_code(c.code)
+            .copied()
+            .ok_or_else(|| format!("unknown cipher suite 0x{:04x}", c.code))
     }
 }
 
@@ -366,6 +384,14 @@ pub const SUITES: &[CipherSuite] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stored_suites_come_from_the_table() {
+        let known = serde_json::to_string(&CipherSuite::by_code(0x1301)).unwrap_or_default();
+        let back: Option<CipherSuite> = serde_json::from_str(&known).ok();
+        assert_eq!(back.map(|s| s.name), Some("TLS_AES_128_GCM_SHA256"));
+        assert!(serde_json::from_str::<CipherSuite>(r#"{"code":65535,"name":"made up"}"#).is_err());
+    }
 
     #[test]
     fn codes_and_names_are_unique() {

@@ -8,8 +8,8 @@ use std::io;
 use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 
+use clarypt_tls::starttls::{MAX_TOTAL, Starttls, upgrade};
 use libfuzzer_sys::fuzz_target;
-use qshift_tls::starttls::{MAX_TOTAL, Starttls, upgrade};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 const PROTOCOLS: [Starttls; 8] = [
@@ -32,7 +32,11 @@ struct Replay<'a> {
 }
 
 impl AsyncRead for Replay<'_> {
-    fn poll_read(mut self: Pin<&mut Self>, _: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
         let n = self.data.len().min(self.chunk).min(buf.remaining());
         let (head, rest) = self.data.split_at(n);
         buf.put_slice(head);

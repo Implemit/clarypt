@@ -22,8 +22,8 @@ you publish.
 
 ## What counts
 
-- A server that can crash qshift, hang it past its time limits or make it use
+- A server that can crash clarypt, hang it past its time limits or make it use
   unbounded memory.
-- A way to make qshift connect to an address its policy refuses, such as loopback or
+- A way to make clarypt connect to an address its policy refuses, such as loopback or
   cloud metadata addresses.
 - A result that reports a weakness as fixed, or a group as completed, when it is not.

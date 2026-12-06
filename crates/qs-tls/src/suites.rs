@@ -1,7 +1,7 @@
 //! Cipher suite code points the prober offers. Names, key exchange and status
-//! for each code come from the registry in `qshift_core::suite`.
+//! for each code come from the registry in `clarypt_core::suite`.
 
-use qshift_core::suite::SUITES;
+use clarypt_core::suite::SUITES;
 
 /// TLS 1.3 suites (RFC 8446). Key exchange is negotiated separately through groups.
 pub const TLS13: &[u16] = &[0x1301, 0x1302, 0x1303, 0x1304, 0x1305];

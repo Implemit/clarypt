@@ -5,15 +5,15 @@
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
-use qshift_core::tls::GROUPS;
-use qshift_core::{EvidenceState, TlsVersion};
-use qshift_egress::Policy;
-use qshift_tls::trust::TrustResult;
-use qshift_tls::{
+use clarypt_core::tls::GROUPS;
+use clarypt_core::{EvidenceState, TlsVersion};
+use clarypt_egress::Policy;
+use clarypt_tls::trust::TrustResult;
+use clarypt_tls::{
     CertSummary, GroupOutcome, Limits, Starttls, SuiteScan, Target, VersionResult, VersionSupport,
     confirm_group, confirmable, enumerate_suites, probe_groups, probe_versions, summarise,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone)]
 pub struct TlsOptions {
@@ -40,10 +40,11 @@ impl TlsOptions {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GroupEvidence {
     pub group: u16,
-    pub name: &'static str,
+    #[serde(deserialize_with = "clarypt_core::tls::group_name")]
+    pub name: clarypt_core::TableName,
     /// `None`: the server did not select it.
     pub state: Option<EvidenceState>,
     /// Why a selected group is not `Completed`.
@@ -51,7 +52,7 @@ pub struct GroupEvidence {
     pub signature_verified: Option<bool>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CertEvidence {
     /// 0 is the leaf.
     pub position: usize,
@@ -59,7 +60,7 @@ pub struct CertEvidence {
 }
 
 /// One certificate chain as a server sent it, and what the trust store says of it.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChainEvidence {
     /// SHA-256 of each certificate, leaf first, in the order sent.
     pub certificates: Vec<String>,
@@ -69,7 +70,7 @@ pub struct ChainEvidence {
     pub der: Vec<Vec<u8>>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TlsReport {
     pub host: String,
     pub port: u16,
@@ -114,11 +115,11 @@ async fn confirm_second_engine(
     ev: &mut GroupEvidence,
     chains: &mut Vec<Vec<Vec<u8>>>,
 ) {
-    if !qshift_tls::confirmable_openssl(group) {
+    if !clarypt_tls::confirmable_openssl(group) {
         ev.note = Some("no second engine for this group yet".to_owned());
         return;
     }
-    match qshift_tls::confirm_group_openssl(target, group).await {
+    match clarypt_tls::confirm_group_openssl(target, group).await {
         Ok(c) if c.group == Some(group) => {
             ev.state = Some(EvidenceState::Completed);
             ev.signature_verified = c.signature_verified;
@@ -143,7 +144,7 @@ fn is_dns_name(host: &str) -> bool {
     host.parse::<std::net::IpAddr>().is_err()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum IpFamily {
     Ipv4,
@@ -170,7 +171,7 @@ pub async fn scan_tls_legs(policy: &Policy, host: &str, opts: &TlsOptions) -> Ve
     if opts.address.is_some() || !is_dns_name(host.trim_start_matches('[').trim_end_matches(']')) {
         return vec![scan_tls(policy, host, opts).await];
     }
-    let Ok(addrs) = qshift_egress::resolve_all(policy, host, opts.port).await else {
+    let Ok(addrs) = clarypt_egress::resolve_all(policy, host, opts.port).await else {
         // Records the resolution error the usual way.
         return vec![scan_tls(policy, host, opts).await];
     };
@@ -181,7 +182,7 @@ pub async fn scan_tls_legs(policy: &Policy, host: &str, opts: &TlsOptions) -> Ve
         };
         let mut leg_opts = opts.clone();
         leg_opts.address = Some(addr.ip());
-        if qshift_egress::has_route(addr.ip()) {
+        if clarypt_egress::has_route(addr.ip()) {
             legs.push(scan_tls(policy, host, &leg_opts).await);
         } else {
             let mut r = empty_report(host, &leg_opts);
@@ -307,12 +308,12 @@ pub async fn scan_tls(policy: &Policy, host: &str, opts: &TlsOptions) -> TlsRepo
     for chain in chains {
         let hashes: Vec<String> = chain
             .iter()
-            .map(|der| qshift_tls::cert::fingerprint(der))
+            .map(|der| clarypt_tls::cert::fingerprint(der))
             .collect();
         if !hashes.is_empty() && !report.chains.iter().any(|c| c.certificates == hashes) {
             report.chains.push(ChainEvidence {
                 certificates: hashes,
-                trust: qshift_tls::trust::validate(&chain, &name, now),
+                trust: clarypt_tls::trust::validate(&chain, &name, now),
                 der: chain.clone(),
             });
         }

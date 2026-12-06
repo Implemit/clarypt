@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use aws_lc_rs::agreement::{ECDH_P256, ECDH_P384, ECDH_P521, EphemeralPrivateKey, X25519};
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
-use qshift_egress::{EgressError, Policy, connect_udp};
-use serde::Serialize;
+use clarypt_egress::{EgressError, Policy, connect_udp};
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::net::UdpSocket;
 
@@ -43,7 +43,7 @@ const HEADER_LEN: usize = 28;
 const MAX_PAYLOADS: usize = 32;
 const MAX_COOKIE: usize = 64;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Encryption,
@@ -76,13 +76,14 @@ impl Kind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "AlgorithmId")]
 pub struct Algorithm {
     pub kind: Kind,
     pub id: u16,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key_bits: Option<u16>,
-    pub name: &'static str,
+    pub name: clarypt_core::TableName,
 }
 
 const fn alg(kind: Kind, id: u16, key_bits: Option<u16>, name: &'static str) -> Algorithm {
@@ -156,6 +157,20 @@ pub fn broken_group(id: u16) -> bool {
 
 fn is_aead(id: u16) -> bool {
     matches!(id, 18..=20 | 28)
+}
+
+/// A stored algorithm is read back by its transform id from the tables here.
+#[derive(Deserialize)]
+struct AlgorithmId {
+    kind: Kind,
+    id: u16,
+    key_bits: Option<u16>,
+}
+
+impl From<AlgorithmId> for Algorithm {
+    fn from(a: AlgorithmId) -> Self {
+        lookup(a.kind, a.id, a.key_bits)
+    }
 }
 
 fn lookup(kind: Kind, id: u16, key_bits: Option<u16>) -> Algorithm {
@@ -613,7 +628,7 @@ async fn exchange(
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
     Accepted,
@@ -621,14 +636,14 @@ pub enum Outcome {
     NoAnswer,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AlgorithmResult {
     #[serde(flatten)]
     pub algorithm: Algorithm,
     pub outcome: Outcome,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IkeReport {
     pub host: String,
     pub port: u16,
@@ -639,7 +654,8 @@ pub struct IkeReport {
     /// What the gateway picked from a full offer, with a real key share.
     pub chosen: Vec<Algorithm>,
     /// Hash algorithms the gateway accepts for authentication signatures (RFC 7427).
-    pub signature_hashes: Vec<&'static str>,
+    #[serde(deserialize_with = "signature_hash_names")]
+    pub signature_hashes: Vec<clarypt_core::TableName>,
     /// IKE_INTERMEDIATE support, needed to run an additional key exchange.
     pub intermediate: bool,
     pub results: Vec<AlgorithmResult>,
@@ -657,6 +673,20 @@ impl IkeReport {
     pub fn assessed(&self) -> bool {
         self.answered
     }
+}
+
+/// Hash names read back from a stored report, as [`signature_hash`] spells them.
+fn signature_hash_names<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<&'static str>, D::Error> {
+    let names = Vec::<String>::deserialize(d)?;
+    Ok(names
+        .iter()
+        .map(|n| {
+            (1..=5)
+                .map(signature_hash)
+                .find(|h| h == n)
+                .unwrap_or("unassigned")
+        })
+        .collect())
 }
 
 fn signature_hash(id: u16) -> &'static str {

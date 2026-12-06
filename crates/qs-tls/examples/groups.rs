@@ -1,10 +1,10 @@
 //! Probe one host for each key-exchange group and print what it selected.
-//! Usage: cargo run -p qshift-tls --example groups -- example.com [port]
+//! Usage: cargo run -p clarypt-tls --example groups -- example.com [port]
 
-use qshift_core::NamedGroup;
-use qshift_core::tls::GROUPS;
-use qshift_egress::Policy;
-use qshift_tls::{ClientHelloSpec, Limits, ServerResponse, probe};
+use clarypt_core::NamedGroup;
+use clarypt_core::tls::GROUPS;
+use clarypt_egress::Policy;
+use clarypt_tls::{ClientHelloSpec, Limits, ServerResponse, probe};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {

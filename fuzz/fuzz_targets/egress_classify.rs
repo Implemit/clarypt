@@ -4,8 +4,8 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+use clarypt_egress::classify;
 use libfuzzer_sys::fuzz_target;
-use qshift_egress::classify;
 
 fuzz_target!(|data: [u8; 16]| {
     let v6 = Ipv6Addr::from(data);

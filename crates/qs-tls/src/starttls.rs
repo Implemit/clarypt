@@ -14,8 +14,8 @@ pub const MAX_LINE: usize = 1024;
 pub const MAX_LINES: usize = 64;
 pub const MAX_TOTAL: usize = 16 * 1024;
 
-/// Name QShift gives in SMTP EHLO.
-pub const EHLO_NAME: &str = "scanner.qshift.implemit.com";
+/// Name Clarypt gives in SMTP EHLO.
+pub const EHLO_NAME: &str = "scanner.clarypt.com";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

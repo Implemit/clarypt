@@ -1,23 +1,23 @@
-//! `qshift`: check servers for weak and quantum-vulnerable cryptography.
+//! `clarypt`: check servers for weak and quantum-vulnerable cryptography.
 
 use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand, ValueEnum};
-use qshift_core::{EvidenceState, FindingClass, Severity, TlsVersion};
-use qshift_egress::Policy;
-use qshift_net::cbom::Bom;
-use qshift_net::findings::sort;
-use qshift_net::{
+use clarypt_core::{EvidenceState, FindingClass, Severity, TlsVersion};
+use clarypt_egress::Policy;
+use clarypt_net::cbom::Bom;
+use clarypt_net::findings::sort;
+use clarypt_net::{
     Finding, HstsCheck, HstsResult, KexEvidence, SshServer, TlsOptions, TlsReport, check_hsts, confirm_ssh,
     hsts_findings, legs_findings, probe_ssh, scan_tls_legs, ssh_findings,
 };
-use qshift_tls::{Starttls, TrustOutcome, VersionSupport};
+use clarypt_tls::{Starttls, TrustOutcome, VersionSupport};
 use serde::Serialize;
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "qshift",
+    name = "clarypt",
     version,
     about = "Check servers for weak and quantum-vulnerable cryptography"
 )]
@@ -42,6 +42,27 @@ enum Command {
     Saml(SamlArgs),
     /// Check which algorithms an IKEv2 VPN gateway accepts, over UDP.
     Ike(IkeArgs),
+    /// List the cryptography a codebase uses: calls in Java, C#, Go, Python,
+    /// JavaScript and TypeScript, and cryptography libraries in lock files and
+    /// manifests. Files are read, never built or run.
+    Code(CodeArgs),
+}
+
+#[derive(clap::Args, Debug)]
+struct CodeArgs {
+    /// Folders to read. Files in .gitignore, hidden folders and dependency folders are skipped.
+    #[arg(required = true)]
+    folders: Vec<std::path::PathBuf>,
+    /// Print the result as JSON.
+    #[arg(long)]
+    json: bool,
+    /// Write a CycloneDX 1.6 CBOM to this file. Use - for standard output.
+    #[arg(long, value_name = "FILE")]
+    cbom: Option<std::path::PathBuf>,
+    /// Exit 1 when the code uses an algorithm to replace, holds a private key,
+    /// or depends on a library version without post-quantum algorithms.
+    #[arg(long)]
+    fail: bool,
 }
 
 #[derive(clap::Args, Debug)]
@@ -247,12 +268,135 @@ fn main() -> ExitCode {
         Command::Oidc(args) => rt.block_on(oidc(args)),
         Command::Saml(args) => rt.block_on(saml(args)),
         Command::Ike(args) => rt.block_on(ike(args)),
+        Command::Code(args) => code(&args),
+    }
+}
+
+fn code(args: &CodeArgs) -> ExitCode {
+    let roots: Vec<&std::path::Path> = args.folders.iter().map(std::path::PathBuf::as_path).collect();
+    let scan = match clarypt_code::scan(&roots, &clarypt_code::Limits::default()) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("Could not load the rules: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let c = &scan.coverage;
+    if c.roots.is_empty() {
+        eprintln!("None of these folders exist: {}", c.missing_roots.join(", "));
+        return ExitCode::from(2);
+    }
+    if let Some(path) = args.cbom.as_deref() {
+        let doc = clarypt_code::cbom(
+            &scan,
+            &uuid::Uuid::new_v4().to_string(),
+            &clarypt_net::cbom::rfc3339(unix_now()),
+        );
+        if let Err(e) = write_json(path, &doc) {
+            eprintln!("Could not write the CBOM to {}: {e}", path.display());
+            return ExitCode::from(2);
+        }
+    }
+    if args.json {
+        if !print_json(&scan) {
+            return ExitCode::from(2);
+        }
+    } else {
+        print_code(&scan);
+    }
+    let replace = scan.uses.iter().any(|u| u.level == 0)
+        || !scan.keys.is_empty()
+        || scan.dependencies.iter().any(|d| {
+            matches!(
+                d.state,
+                clarypt_code::PqState::Replace | clarypt_code::PqState::Upgrade
+            )
+        });
+    if args.fail && replace {
+        return ExitCode::from(1);
+    }
+    ExitCode::SUCCESS
+}
+
+fn print_code(scan: &clarypt_code::CodeScan) {
+    use std::collections::BTreeMap;
+    const SHOWN: usize = 5;
+    let mut by_alg: BTreeMap<(bool, &str), Vec<&clarypt_code::Use>> = BTreeMap::new();
+    for u in &scan.uses {
+        by_alg.entry((u.level > 0, u.algorithm)).or_default().push(u);
+    }
+    if by_alg.is_empty() {
+        println!("No calls to algorithms to replace or post-quantum algorithms found.");
+    }
+    for ((ready, name), uses) in &by_alg {
+        let state = if *ready { "post-quantum" } else { "replace" };
+        let places = if uses.len() == 1 { "place" } else { "places" };
+        println!("{name}  {state}  {} {places}", uses.len());
+        for u in uses.iter().take(SHOWN) {
+            println!("  {}:{}", u.path, u.line);
+        }
+        if uses.len() > SHOWN {
+            println!("  and {} more", uses.len() - SHOWN);
+        }
+    }
+    if !scan.keys.is_empty() {
+        println!("Private keys in the code  {}", scan.keys.len());
+        for k in &scan.keys {
+            println!("  {}:{}  {}", k.path, k.line, k.label);
+        }
+    }
+    if !scan.dependencies.is_empty() {
+        println!("Cryptography libraries  {}", scan.dependencies.len());
+        for d in &scan.dependencies {
+            let version = d.version.as_deref().unwrap_or("version not pinned");
+            let state = match (d.state, d.pq_from) {
+                (clarypt_code::PqState::Ready, _) => "post-quantum".to_owned(),
+                (clarypt_code::PqState::Upgrade, Some(from)) => format!("post-quantum from {from}"),
+                (clarypt_code::PqState::Unknown, Some(from)) => {
+                    format!("post-quantum from {from}, version unknown")
+                }
+                (clarypt_code::PqState::Replace, _) => "replace, no post-quantum version".to_owned(),
+                _ => "unknown".to_owned(),
+            };
+            let line = d.line.map(|l| format!(":{l}")).unwrap_or_default();
+            let scope = match d.scope {
+                clarypt_code::Scope::Unknown => String::new(),
+                s => format!(" ({})", s.as_str()),
+            };
+            println!("  {} {version}{scope}  {state}  {}{line}", d.name, d.path);
+        }
+    }
+    let c = &scan.coverage;
+    let langs: Vec<String> = c.languages.iter().map(|(l, n)| format!("{l} {n}")).collect();
+    println!(
+        "Read {} of {} files{}{}",
+        c.files_read,
+        c.files_seen,
+        if langs.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", langs.join(", "))
+        },
+        if c.limit_reached {
+            ". Stopped at the file limit."
+        } else {
+            "."
+        }
+    );
+    if c.manifests_read > 0 {
+        println!("Read {} lock files and manifests.", c.manifests_read);
+    }
+    if c.too_large > 0 {
+        println!("Skipped {} files over the size limit.", c.too_large);
+    }
+    for m in &c.missing_roots {
+        println!("Not found: {m}");
     }
 }
 
 #[derive(Serialize)]
 struct MailOutput<'a> {
-    posture: &'a qshift_net::mail::MailPosture,
+    posture: &'a clarypt_net::mail::MailPosture,
     /// TLS on port 25, per MX host, when scanned.
     tls: &'a [TlsReport],
     findings: &'a [Finding],
@@ -289,13 +433,13 @@ fn print_json<T: Serialize>(value: &T) -> bool {
 #[derive(Serialize)]
 struct DnssecOutput<'a> {
     #[serde(flatten)]
-    posture: &'a qshift_net::dnssec::DnssecPosture,
+    posture: &'a clarypt_net::dnssec::DnssecPosture,
     findings: &'a [Finding],
 }
 
 async fn dnssec(args: DomainArgs) -> ExitCode {
-    let p = qshift_net::dnssec::dnssec_posture(&args.domain).await;
-    let mut findings = qshift_net::dnssec_findings(&p);
+    let p = clarypt_net::dnssec::dnssec_posture(&args.domain).await;
+    let mut findings = clarypt_net::dnssec_findings(&p);
     sort(&mut findings);
     let assessed = p.assessed();
     if !write_cbom(args.cbom.as_deref(), assessed, |b| b.dnssec(&p)) {
@@ -322,8 +466,8 @@ async fn dnssec(args: DomainArgs) -> ExitCode {
     exit_code(args.fail_on, &findings)
 }
 
-fn print_dnssec(p: &qshift_net::dnssec::DnssecPosture) {
-    use qshift_net::dnssec::ZoneState;
+fn print_dnssec(p: &clarypt_net::dnssec::DnssecPosture) {
+    use clarypt_net::dnssec::ZoneState;
     let zone = p.zone.as_deref().unwrap_or("not found");
     println!("{}  zone {zone}", p.domain);
     let state = match &p.state {
@@ -357,7 +501,7 @@ fn print_dnssec(p: &qshift_net::dnssec::DnssecPosture) {
 #[derive(Serialize)]
 struct OidcOutput<'a> {
     #[serde(flatten)]
-    posture: &'a qshift_net::oidc::OidcPosture,
+    posture: &'a clarypt_net::oidc::OidcPosture,
     findings: &'a [Finding],
 }
 
@@ -368,7 +512,7 @@ fn unix_now() -> i64 {
 }
 
 async fn oidc(args: OidcArgs) -> ExitCode {
-    use qshift_net::oidc::normalise_url;
+    use clarypt_net::oidc::normalise_url;
     let issuer = match args.issuer.as_deref().map(normalise_url).transpose() {
         Ok(i) => i,
         Err(e) => {
@@ -383,8 +527,8 @@ async fn oidc(args: OidcArgs) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let p = qshift_net::oidc::oidc_posture(&Policy::internet(), issuer.as_deref(), jwks.as_deref()).await;
-    let mut findings = qshift_net::oidc_findings(&p, unix_now());
+    let p = clarypt_net::oidc::oidc_posture(&Policy::internet(), issuer.as_deref(), jwks.as_deref()).await;
+    let mut findings = clarypt_net::oidc_findings(&p, unix_now());
     sort(&mut findings);
     let assessed = p.assessed();
     if !write_cbom(args.cbom.as_deref(), assessed, |b| b.oidc(&p)) {
@@ -411,7 +555,7 @@ async fn oidc(args: OidcArgs) -> ExitCode {
     exit_code(args.fail_on, &findings)
 }
 
-fn print_oidc(p: &qshift_net::oidc::OidcPosture) {
+fn print_oidc(p: &clarypt_net::oidc::OidcPosture) {
     if let Some(issuer) = &p.issuer {
         println!("{issuer}");
     }
@@ -447,23 +591,23 @@ fn print_oidc(p: &qshift_net::oidc::OidcPosture) {
 #[derive(Serialize)]
 struct SamlOutput<'a> {
     #[serde(flatten)]
-    posture: &'a qshift_net::saml::SamlPosture,
+    posture: &'a clarypt_net::saml::SamlPosture,
     findings: &'a [Finding],
 }
 
 async fn saml(args: SamlArgs) -> ExitCode {
-    let url = match qshift_net::oidc::normalise_url(&args.url) {
+    let url = match clarypt_net::oidc::normalise_url(&args.url) {
         Ok(u) => u,
         Err(e) => {
             eprintln!("{e}");
             return ExitCode::from(2);
         }
     };
-    let p = qshift_net::saml::saml_posture(&Policy::internet(), &url).await;
+    let p = clarypt_net::saml::saml_posture(&Policy::internet(), &url).await;
     let mut findings = p
         .metadata
         .as_ref()
-        .map(|m| qshift_net::saml_findings(m, unix_now()))
+        .map(|m| clarypt_net::saml_findings(m, unix_now()))
         .unwrap_or_default();
     sort(&mut findings);
     let assessed = p.metadata.is_some();
@@ -498,7 +642,7 @@ async fn saml(args: SamlArgs) -> ExitCode {
 #[derive(Serialize)]
 struct IkeOutput<'a> {
     #[serde(flatten)]
-    report: &'a qshift_net::IkeReport,
+    report: &'a clarypt_net::IkeReport,
     findings: &'a [Finding],
 }
 
@@ -507,13 +651,13 @@ async fn ike(args: IkeArgs) -> ExitCode {
         eprintln!("Target must be a host name or IP address, with an optional :port.");
         return ExitCode::from(2);
     };
-    let opts = qshift_net::IkeOptions {
+    let opts = clarypt_net::IkeOptions {
         port: port.unwrap_or(500),
         pause: Duration::from_millis(args.pause_ms),
         ..Default::default()
     };
-    let r = qshift_net::scan_ike(&Policy::internet(), &host, &opts).await;
-    let mut findings = qshift_net::ike_findings(&r);
+    let r = clarypt_net::scan_ike(&Policy::internet(), &host, &opts).await;
+    let mut findings = clarypt_net::ike_findings(&r);
     sort(&mut findings);
     let assessed = r.assessed();
     if !write_cbom(args.cbom.as_deref(), assessed, |b| b.ike(&r)) {
@@ -540,8 +684,8 @@ async fn ike(args: IkeArgs) -> ExitCode {
     exit_code(args.fail_on, &findings)
 }
 
-fn print_ike(r: &qshift_net::IkeReport) {
-    use qshift_net::ike::{Kind, Outcome};
+fn print_ike(r: &clarypt_net::IkeReport) {
+    use clarypt_net::ike::{Kind, Outcome};
     let addr = r.address.map(|a| format!(" ({})", a.ip())).unwrap_or_default();
     println!("{}:{}{addr}", r.host, r.port);
     if r.answered {
@@ -590,7 +734,7 @@ fn print_ike(r: &qshift_net::IkeReport) {
     println!();
 }
 
-fn print_saml(p: &qshift_net::saml::SamlPosture) {
+fn print_saml(p: &clarypt_net::saml::SamlPosture) {
     println!("{}", p.url);
     if let Some(m) = &p.metadata {
         let n = m.entities.len();
@@ -601,7 +745,7 @@ fn print_saml(p: &qshift_net::saml::SamlPosture) {
         };
         println!("  {:<14}{names}", if n == 1 { "Entity" } else { "Entities" });
         if let Some(t) = m.valid_until {
-            println!("  {:<14}{}", "Valid until", qshift_net::cbom::rfc3339(t));
+            println!("  {:<14}{}", "Valid until", clarypt_net::cbom::rfc3339(t));
         }
         let signed = if m.signature_methods.is_empty() {
             "not signed".to_owned()
@@ -616,7 +760,7 @@ fn print_saml(p: &qshift_net::saml::SamlPosture) {
                 "",
                 k.label(),
                 k.subject,
-                &qshift_net::cbom::rfc3339(k.not_after)[..10]
+                &clarypt_net::cbom::rfc3339(k.not_after)[..10]
             );
         }
         for u in &m.unreadable {
@@ -630,14 +774,14 @@ fn print_saml(p: &qshift_net::saml::SamlPosture) {
 }
 
 async fn mail(args: MailArgs) -> ExitCode {
-    let mut p = match qshift_net::mail::mail_posture(&args.domain).await {
+    let mut p = match clarypt_net::mail::mail_posture(&args.domain).await {
         Ok(p) => p,
         Err(e) => {
             eprintln!("{e}");
             return ExitCode::from(2);
         }
     };
-    let mut findings = qshift_net::mail_findings(&p);
+    let mut findings = clarypt_net::mail_findings(&p);
     let mut tls = Vec::new();
     if args.scan {
         let policy = Policy::internet();
@@ -652,12 +796,12 @@ async fn mail(args: MailArgs) -> ExitCode {
             opts.starttls = Some(Starttls::Smtp);
             opts.pause = Duration::from_millis(args.pause_ms);
             let legs = scan_tls_legs(&policy, &host, &opts).await;
-            qshift_net::mail::check_dane(&mut p, &host, &legs, now);
+            clarypt_net::mail::check_dane(&mut p, &host, &legs, now);
             per_host.push((host, legs_findings(&legs)));
             tls.extend(legs);
         }
         // DANE results changed, so the mail findings are recomputed.
-        findings = qshift_net::mail_findings(&p);
+        findings = clarypt_net::mail_findings(&p);
         findings.extend(merge_hosts(per_host));
     }
     sort(&mut findings);
@@ -723,8 +867,8 @@ fn merge_hosts(per_host: Vec<(String, Vec<Finding>)>) -> Vec<Finding> {
     out
 }
 
-fn print_mail(p: &qshift_net::mail::MailPosture) {
-    use qshift_net::mail::{DaneState, DnssecState, PolicyState, StsMode};
+fn print_mail(p: &clarypt_net::mail::MailPosture) {
+    use clarypt_net::mail::{DaneState, DnssecState, PolicyState, StsMode};
     println!("{}: {}", p.domain, p.scope.to_ascii_lowercase());
     if p.null_mx {
         println!("The domain accepts no mail (null MX).");
@@ -798,11 +942,11 @@ fn print_mail(p: &qshift_net::mail::MailPosture) {
                 DaneState::Published
                     if h.dane_checks
                         .iter()
-                        .all(|c| *c == qshift_tls::DaneMatch::NotChecked) =>
+                        .all(|c| *c == clarypt_tls::DaneMatch::NotChecked) =>
                 {
                     format!("Published{records}, no certificate captured to match")
                 }
-                DaneState::Published if h.dane_checks.iter().all(qshift_tls::DaneMatch::matched) => {
+                DaneState::Published if h.dane_checks.iter().all(clarypt_tls::DaneMatch::matched) => {
                     format!("Matches the certificate{records}")
                 }
                 DaneState::Published => format!("Does not match the certificate{records}"),
@@ -826,11 +970,11 @@ fn print_mail(p: &qshift_net::mail::MailPosture) {
 }
 
 async fn discover(args: DiscoverArgs) -> ExitCode {
-    let opts = qshift_net::discover::DiscoverOptions {
+    let opts = clarypt_net::discover::DiscoverOptions {
         ct: !args.no_ct,
         resolve: true,
     };
-    let d = match qshift_net::discover::discover(&args.domain, opts).await {
+    let d = match clarypt_net::discover::discover(&args.domain, opts).await {
         Ok(d) => d,
         Err(e) => {
             eprintln!("{e}");
@@ -853,7 +997,7 @@ async fn discover(args: DiscoverArgs) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn scan_command(c: &qshift_net::discover::Candidate) -> String {
+fn scan_command(c: &clarypt_net::discover::Candidate) -> String {
     let proto = match c.starttls {
         Some(Starttls::Smtp) => " --starttls smtp",
         Some(Starttls::Imap) => " --starttls imap",
@@ -865,11 +1009,11 @@ fn scan_command(c: &qshift_net::discover::Candidate) -> String {
         Some(Starttls::Rdp) => " --starttls rdp",
         None => "",
     };
-    format!("qshift scan {}:{}{proto}", c.host, c.port)
+    format!("clarypt scan {}:{}{proto}", c.host, c.port)
 }
 
-fn print_discovery(d: &qshift_net::discover::Discovery) {
-    use qshift_net::discover::SourceState;
+fn print_discovery(d: &clarypt_net::discover::Discovery) {
+    use clarypt_net::discover::SourceState;
     println!(
         "{}: {} endpoints found, none scanned",
         d.domain,
@@ -1090,7 +1234,7 @@ fn print_hsts(h: &HstsCheck) {
             let mut parts = vec![format!(
                 "max-age={} ({})",
                 policy.max_age,
-                qshift_net::http::age_text(policy.max_age)
+                clarypt_net::http::age_text(policy.max_age)
             )];
             if policy.include_subdomains {
                 parts.push("includeSubDomains".to_owned());
@@ -1126,7 +1270,7 @@ fn write_cbom(path: Option<&std::path::Path>, assessed: bool, bom: impl FnOnce(&
     bom(&mut b);
     let v = b.finish(
         &uuid::Uuid::new_v4().to_string(),
-        &qshift_net::cbom::rfc3339(unix_now()),
+        &clarypt_net::cbom::rfc3339(unix_now()),
     );
     if let Err(e) = write_json(path, &v) {
         eprintln!("Could not write the CBOM to {}: {e}", path.display());
@@ -1185,7 +1329,7 @@ fn print_tls(r: &TlsReport) {
     let pq: Vec<String> = r
         .groups
         .iter()
-        .filter(|g| qshift_core::NamedGroup::by_code(g.group).is_some_and(|n| n.is_post_quantum()))
+        .filter(|g| clarypt_core::NamedGroup::by_code(g.group).is_some_and(|n| n.is_post_quantum()))
         .filter_map(|g| {
             g.state.map(|s| match s {
                 EvidenceState::Completed | EvidenceState::Authenticated => format!("{} (completed)", g.name),
@@ -1235,7 +1379,7 @@ fn print_ssh(s: &SshServer, kex: &[KexEvidence]) {
         .kexinit
         .kex
         .iter()
-        .filter(|k| !qshift_core::ssh::KEX_PSEUDO.contains(&k.as_str()))
+        .filter(|k| !clarypt_core::ssh::KEX_PSEUDO.contains(&k.as_str()))
         .take(3)
         .map(String::as_str)
         .collect();
@@ -1243,8 +1387,8 @@ fn print_ssh(s: &SshServer, kex: &[KexEvidence]) {
     let pq: Vec<String> = kex
         .iter()
         .filter(|e| {
-            qshift_core::ssh::SshAlgorithm::status_of(qshift_core::ssh::SshKind::Kex, &e.name)
-                == qshift_core::QuantumStatus::Hybrid
+            clarypt_core::ssh::SshAlgorithm::status_of(clarypt_core::ssh::SshKind::Kex, &e.name)
+                == clarypt_core::QuantumStatus::Hybrid
         })
         .map(|e| match e.state {
             EvidenceState::Completed => format!("{} (completed)", e.name),

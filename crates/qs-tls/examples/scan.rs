@@ -1,11 +1,11 @@
 //! Enumerate versions, suites, key-exchange parameters and the leaf certificate.
-//! Usage: cargo run -p qshift-tls --example scan -- example.com [port] [smtp|imap|pop3|ftp|ldap|postgres]
+//! Usage: cargo run -p clarypt-tls --example scan -- example.com [port] [smtp|imap|pop3|ftp|ldap|postgres]
 
 use std::time::Duration;
 
-use qshift_core::{CipherSuite, NamedGroup};
-use qshift_egress::Policy;
-use qshift_tls::{
+use clarypt_core::{CipherSuite, NamedGroup};
+use clarypt_egress::Policy;
+use clarypt_tls::{
     GroupOutcome, KeyExchangeParams, Limits, Starttls, Target, VersionSupport, confirm_group, confirmable,
     enumerate_suites, probe_groups, probe_versions, summarise,
 };
@@ -52,7 +52,7 @@ async fn main() {
     };
     let tls13 = versions
         .iter()
-        .any(|v| v.version == qshift_core::TlsVersion::Tls13 && v.support == VersionSupport::Supported);
+        .any(|v| v.version == clarypt_core::TlsVersion::Tls13 && v.support == VersionSupport::Supported);
     let mut leaves: Vec<Vec<u8>> = Vec::new();
     for v in versions {
         let VersionSupport::Supported = v.support else {

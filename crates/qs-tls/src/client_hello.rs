@@ -5,7 +5,7 @@
 //! `key_share`, so a server that supports the group must answer with a
 //! HelloRetryRequest naming it. No fake key material is ever sent.
 
-use qshift_core::TlsVersion;
+use clarypt_core::TlsVersion;
 use thiserror::Error;
 
 use crate::codec::{put_u16, put_vec};

@@ -2,8 +2,8 @@
 //! IP literal that the address classifier refuses.
 #![no_main]
 
+use clarypt_egress::{Policy, check_url, classify};
 use libfuzzer_sys::fuzz_target;
-use qshift_egress::{Policy, check_url, classify};
 use url::{Host, Url};
 
 fuzz_target!(|data: &str| {

@@ -1,6 +1,6 @@
 [package]
-name = "qshift-egress"
-description = "The single outbound network path for Implemit QShift: destination policy, DNS pinning and SSRF guard"
+name = "clarypt-egress"
+description = "The single outbound network path for Clarypt: destination policy, DNS pinning and SSRF guard"
 license = "Apache-2.0"
 version.workspace = true
 edition.workspace = true

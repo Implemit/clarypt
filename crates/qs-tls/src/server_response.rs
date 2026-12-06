@@ -4,7 +4,7 @@
 //! record at the TLS maximum plus expansion, and the certificate chain at
 //! [`MAX_CHAIN_CERTS`]. Anything else is rejected, never trusted.
 
-use qshift_core::TlsVersion;
+use clarypt_core::TlsVersion;
 
 use crate::client_hello::ext;
 use crate::codec::{DecodeError, Reader};

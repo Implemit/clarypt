@@ -11,10 +11,10 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use qshift_core::tls::GROUPS;
-use qshift_core::{CipherSuite, TlsVersion};
-use qshift_egress::{EgressError, Policy};
-use serde::Serialize;
+use clarypt_core::tls::GROUPS;
+use clarypt_core::{CipherSuite, TlsVersion};
+use clarypt_egress::{EgressError, Policy};
+use serde::{Deserialize, Serialize};
 
 use crate::client_hello::{ClientHelloSpec, DEFAULT_SIGNATURE_SCHEMES};
 use crate::codec::DecodeError;
@@ -45,8 +45,9 @@ pub struct Target<'a> {
 }
 
 /// Why a server refused an offer. Every one of these means "not accepted".
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+/// Tagged `refusal`, not `kind`: it sits inside other `kind`-tagged answers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "refusal", rename_all = "snake_case")]
 pub enum Refusal {
     /// AWS load balancers send close_notify (0); most servers send handshake_failure (40)
     /// or protocol_version (70).
@@ -151,7 +152,7 @@ fn default_suites(version: TlsVersion) -> Vec<u16> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum VersionSupport {
     Supported,
@@ -163,7 +164,7 @@ pub enum VersionSupport {
     },
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VersionResult {
     pub version: TlsVersion,
     pub support: VersionSupport,
@@ -210,7 +211,7 @@ pub async fn probe_versions(t: &Target<'_>) -> Result<Vec<VersionResult>, ProbeE
     Ok(out)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Preference {
     /// The server's order decides.
@@ -224,7 +225,7 @@ pub enum Preference {
     Unclear,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AcceptedSuite {
     pub code: u16,
     /// Key-exchange parameters for TLS 1.2 and earlier ECDHE, DHE and export RSA suites.
@@ -233,7 +234,7 @@ pub struct AcceptedSuite {
     pub key_exchange_error: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SuiteScan {
     pub version: TlsVersion,
     /// In the order the server picked them.
@@ -331,7 +332,7 @@ pub async fn enumerate_suites(t: &Target<'_>, version: TlsVersion) -> Result<Sui
     })
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum GroupOutcome {
     /// HelloRetryRequest naming this group: selected, not yet completed.
@@ -346,7 +347,7 @@ pub enum GroupOutcome {
     Refused(Refusal),
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GroupResult {
     pub group: u16,
     pub outcome: GroupOutcome,

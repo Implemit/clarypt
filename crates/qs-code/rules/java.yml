@@ -1,0 +1,137 @@
+id: java-keypairgenerator
+language: java
+rule:
+  any:
+    - pattern: KeyPairGenerator.getInstance($A)
+    - pattern: KeyPairGenerator.getInstance($A, $$$)
+constraints:
+  A:
+    kind: string_literal
+metadata:
+  from: A
+  context: keypair
+---
+id: java-keyfactory
+language: java
+rule:
+  any:
+    - pattern: KeyFactory.getInstance($A)
+    - pattern: KeyFactory.getInstance($A, $$$)
+constraints:
+  A:
+    kind: string_literal
+metadata:
+  from: A
+  context: keypair
+---
+id: java-signature
+language: java
+rule:
+  any:
+    - pattern: Signature.getInstance($A)
+    - pattern: Signature.getInstance($A, $$$)
+constraints:
+  A:
+    kind: string_literal
+metadata:
+  from: A
+  context: signature
+---
+id: java-cipher
+language: java
+rule:
+  any:
+    - pattern: Cipher.getInstance($A)
+    - pattern: Cipher.getInstance($A, $$$)
+constraints:
+  A:
+    kind: string_literal
+metadata:
+  from: A
+  context: cipher
+---
+id: java-messagedigest
+language: java
+rule:
+  any:
+    - pattern: MessageDigest.getInstance($A)
+    - pattern: MessageDigest.getInstance($A, $$$)
+constraints:
+  A:
+    kind: string_literal
+metadata:
+  from: A
+  context: hash
+---
+id: java-keyagreement
+language: java
+rule:
+  any:
+    - pattern: KeyAgreement.getInstance($A)
+    - pattern: KeyAgreement.getInstance($A, $$$)
+constraints:
+  A:
+    kind: string_literal
+metadata:
+  from: A
+  context: key-agree
+---
+id: java-keygenerator
+language: java
+rule:
+  any:
+    - pattern: KeyGenerator.getInstance($A)
+    - pattern: KeyGenerator.getInstance($A, $$$)
+constraints:
+  A:
+    kind: string_literal
+metadata:
+  from: A
+  context: cipher
+---
+id: java-mac
+language: java
+rule:
+  any:
+    - pattern: Mac.getInstance($A)
+    - pattern: Mac.getInstance($A, $$$)
+constraints:
+  A:
+    kind: string_literal
+metadata:
+  from: A
+  context: mac
+---
+id: java-secretkeyfactory
+language: java
+rule:
+  any:
+    - pattern: SecretKeyFactory.getInstance($A)
+    - pattern: SecretKeyFactory.getInstance($A, $$$)
+constraints:
+  A:
+    kind: string_literal
+metadata:
+  from: A
+  context: cipher
+---
+id: java-spec
+language: java
+rule:
+  any:
+    - pattern: new ECGenParameterSpec($A)
+    - pattern: new NamedParameterSpec($A)
+constraints:
+  A:
+    kind: string_literal
+metadata:
+  from: A
+  context: keypair
+---
+id: java-dh-spec
+language: java
+rule:
+  any:
+    - pattern: new DHParameterSpec($$$)
+metadata:
+  algorithm: DH

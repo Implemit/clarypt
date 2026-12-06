@@ -3,8 +3,8 @@
 //! carry a private member's value into the result.
 #![no_main]
 
+use clarypt_net::oidc::{parse_discovery, parse_jwks};
 use libfuzzer_sys::fuzz_target;
-use qshift_net::oidc::{parse_discovery, parse_jwks};
 
 fuzz_target!(|data: &[u8]| {
     let _ = parse_discovery(data);

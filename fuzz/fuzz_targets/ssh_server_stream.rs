@@ -2,8 +2,8 @@
 //! never panic the parser, and accepted name-lists respect their limits.
 #![no_main]
 
+use clarypt_net::ssh::{MAX_NAME_LIST, Parse, parse_server_stream};
 use libfuzzer_sys::fuzz_target;
-use qshift_net::ssh::{MAX_NAME_LIST, Parse, parse_server_stream};
 
 fuzz_target!(|data: &[u8]| {
     if let Ok(Parse::Done { kexinit, .. }) = parse_server_stream(data) {

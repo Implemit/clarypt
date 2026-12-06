@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
-use qshift_core::QuantumStatus;
-use qshift_egress::{HttpClient, Policy};
+use clarypt_core::QuantumStatus;
+use clarypt_egress::{HttpClient, Policy};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -287,7 +287,7 @@ fn parse_jwk(k: &Value) -> Option<JwkView> {
         .and_then(|a| a.first())
         .and_then(Value::as_str)
         .and_then(|s| STANDARD.decode(s).ok())
-        .and_then(|der| qshift_tls::cert::summarise(&der).ok())
+        .and_then(|der| clarypt_tls::cert::summarise(&der).ok())
         .map(|c| JwkCert {
             subject: c.subject,
             not_after: c.not_after,

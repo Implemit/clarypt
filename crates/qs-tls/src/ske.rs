@@ -5,15 +5,15 @@
 //! handshake signature scheme on TLS 1.2. These are the facts the scanner
 //! needs; the key material itself is only measured, never kept.
 
-use qshift_core::{Auth, CipherSuite, Kex, TlsVersion};
-use serde::Serialize;
+use clarypt_core::{Auth, CipherSuite, Kex, TlsVersion};
+use serde::{Deserialize, Serialize};
 
 use crate::codec::{DecodeError, Reader};
 
 /// The `named_curve` curve type. Explicit curves (1, 2) are reported as such.
 const NAMED_CURVE: u8 = 3;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum KeyExchangeParams {
     Ecdhe {
@@ -31,7 +31,7 @@ pub enum KeyExchangeParams {
     RsaExport { modulus_bits: usize },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerKeyExchange {
     pub params: KeyExchangeParams,
     /// TLS 1.2 SignatureScheme. `None` before TLS 1.2, where the scheme is implied.

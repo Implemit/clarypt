@@ -13,7 +13,7 @@ Bug reports, test cases and pull requests are welcome.
 ## Rules for code
 
 - No `unsafe` code.
-- Every outbound connection goes through `qshift-egress`.
+- Every outbound connection goes through `clarypt-egress`.
 - Every parser of bytes from a server has hard size limits and a fuzz target.
 - Tests return `Result` and do not use `unwrap` or `expect`.
 - A result must never claim more than its evidence shows. See
@@ -26,7 +26,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 docker compose -f testbed/compose.yml up -d --build --wait
-QSHIFT_TESTBED=1 cargo test -p qshift-net --features openssl --test testbed
+CLARYPT_TESTBED=1 cargo test -p clarypt-net --features openssl --test testbed
 ```
 
 ## How changes land

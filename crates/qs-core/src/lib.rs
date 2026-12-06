@@ -1,10 +1,11 @@
-//! Core model shared by every QShift engine and service.
+//! Core model shared by every Clarypt engine and service.
 //!
 //! The types here encode the correctness rules in `docs/principles.md`:
 //! evidence is graded rather than boolean, findings close only on a
 //! comparable successful retest, and anything the scanner cannot test is
 //! reported as untested, never as a pass.
 
+pub mod agent;
 pub mod algorithm;
 pub mod evidence;
 pub mod finding;
@@ -25,3 +26,8 @@ pub use score::{
 };
 pub use suite::{Auth, Cipher, CipherSuite, Kex, Mac};
 pub use tls::{NamedGroup, TlsVersion};
+
+/// A name from one of the built-in tables. Fields of this type are written out
+/// as text and read back through their table, never borrowed from the input.
+/// (Serde treats a field written as `&'static str` as borrowed from what it reads.)
+pub type TableName = &'static str;

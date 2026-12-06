@@ -3,17 +3,17 @@
 //! These tests need the testbed and skip without it:
 //!
 //!   docker compose -f testbed/compose.yml up -d --build --wait
-//!   QSHIFT_TESTBED=1 cargo test -p qshift-net --test testbed
+//!   CLARYPT_TESTBED=1 cargo test -p clarypt-net --test testbed
 
 use std::time::Duration;
 
-use qshift_core::{EvidenceState, FindingClass, TlsVersion};
-use qshift_egress::Policy;
-use qshift_net::{
+use clarypt_core::{EvidenceState, FindingClass, TlsVersion};
+use clarypt_egress::Policy;
+use clarypt_net::{
     Finding, IpFamily, TlsOptions, confirm_ssh, ike_findings, probe_ssh, scan_tls, scan_tls_legs,
     ssh_findings, tls_findings,
 };
-use qshift_tls::Starttls;
+use clarypt_tls::Starttls;
 
 const TLS_MODERN: &str = "172.30.77.10";
 const TLS_LEGACY: &str = "172.30.77.11";
@@ -30,9 +30,9 @@ const POSTGRES: &str = "172.30.77.52";
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 fn enabled() -> bool {
-    let on = std::env::var_os("QSHIFT_TESTBED").is_some();
+    let on = std::env::var_os("CLARYPT_TESTBED").is_some();
     if !on {
-        eprintln!("skipped: set QSHIFT_TESTBED=1 with the testbed running");
+        eprintln!("skipped: set CLARYPT_TESTBED=1 with the testbed running");
     }
     on
 }
@@ -188,14 +188,14 @@ async fn rdp_negotiates_then_completes_tls() -> TestResult {
     Ok(())
 }
 
-fn ike_opts() -> qshift_net::ike::IkeOptions {
-    qshift_net::ike::IkeOptions {
+fn ike_opts() -> clarypt_net::ike::IkeOptions {
+    clarypt_net::ike::IkeOptions {
         pause: Duration::from_millis(5),
         ..Default::default()
     }
 }
 
-fn accepted(r: &qshift_net::ike::IkeReport, kind: qshift_net::ike::Kind) -> Vec<&'static str> {
+fn accepted(r: &clarypt_net::ike::IkeReport, kind: clarypt_net::ike::Kind) -> Vec<&'static str> {
     r.accepted(kind).map(|a| a.name).collect()
 }
 
@@ -204,7 +204,7 @@ async fn ike_modern_picks_ml_kem() -> TestResult {
     if !enabled() {
         return Ok(());
     }
-    use qshift_net::ike::{Kind, scan_ike};
+    use clarypt_net::ike::{Kind, scan_ike};
     let r = scan_ike(&policy()?, IKE_MODERN, &ike_opts()).await;
     assert!(r.errors.is_empty(), "{:?}", r.errors);
     let chosen: Vec<&str> = r.chosen.iter().map(|a| a.name).collect();
@@ -227,7 +227,7 @@ async fn ike_legacy_shows_every_planted_weakness() -> TestResult {
     if !enabled() {
         return Ok(());
     }
-    use qshift_net::ike::{Kind, scan_ike};
+    use clarypt_net::ike::{Kind, scan_ike};
     let r = scan_ike(&policy()?, IKE_LEGACY, &ike_opts()).await;
     assert!(r.errors.is_empty(), "{:?}", r.errors);
     assert_eq!(accepted(&r, Kind::Encryption), ["3DES", "AES-CBC-128"]);
@@ -380,5 +380,41 @@ async fn loopback_stays_refused_even_with_a_lan_policy() -> TestResult {
     let r = scan_tls(&policy()?, "127.0.0.1", &opts()).await;
     assert!(!r.reachable());
     assert!(r.errors.iter().any(|e| e.contains("loopback")), "{:?}", r.errors);
+    Ok(())
+}
+
+/// What an agent sends is read back by the server, which applies its own rules:
+/// the findings must not change on the way.
+#[tokio::test]
+async fn reports_survive_the_trip_from_an_agent() -> TestResult {
+    use clarypt_net::probe::{Probe, Report, run};
+    use clarypt_net::sweep::Scope;
+    if !enabled() {
+        return Ok(());
+    }
+    let scope = Scope::parse(&["172.30.77.0/24"], &[443, 22, 500])?;
+    let policy = scope.policy()?;
+    for (host, port) in [
+        (TLS_LEGACY, 443),
+        (TLS_MODERN, 443),
+        (SSH_LEGACY, 22),
+        (IKE_LEGACY, 500),
+    ] {
+        let probe = Probe::for_port(port);
+        let report = run(&policy, host, port, probe).await;
+        let sent = serde_json::to_vec(&report)?;
+        let back: Report = serde_json::from_slice(&sent)?;
+        assert!(back.is_from(probe), "{host}");
+        let (a, b) = (report.findings(), back.findings());
+        assert!(!a.is_empty() || host == TLS_MODERN, "{host} found nothing");
+        assert_eq!(controls(&a), controls(&b), "{host}");
+        assert_eq!(
+            a.iter().map(|f| &f.items).collect::<Vec<_>>(),
+            b.iter().map(|f| &f.items).collect::<Vec<_>>(),
+            "{host}"
+        );
+    }
+    // The internet stays out of reach of an agent's sweep.
+    assert!(!clarypt_net::sweep::answers(&policy, "1.1.1.1", 443).await);
     Ok(())
 }

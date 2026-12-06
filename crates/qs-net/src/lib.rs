@@ -1,6 +1,6 @@
-//! Network probers and host scans for Implemit QShift.
+//! Network probers and host scans for Clarypt.
 //!
-//! `scan` runs a full TLS leg through `qshift-tls`, `ssh` reads SSH servers,
+//! `scan` runs a full TLS leg through `clarypt-tls`, `ssh` reads SSH servers,
 //! and `findings` turns evidence into findings with fixed, reviewed wording.
 //! Every connection goes through `qs-egress`, and every parser of server
 //! bytes has hard size limits and a fuzz target.
@@ -13,10 +13,12 @@ pub mod http;
 pub mod ike;
 pub mod mail;
 pub mod oidc;
+pub mod probe;
 pub mod saml;
 pub mod scan;
 pub mod ssh;
 pub mod ssh_confirm;
+pub mod sweep;
 
 pub use findings::{
     Finding, dnssec_findings, hsts_findings, ike_findings, legs_findings, mail_findings, oidc_findings,

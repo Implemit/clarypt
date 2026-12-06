@@ -1,6 +1,6 @@
 [package]
-name = "qshift-core"
-description = "Core model for Implemit QShift: algorithms, TLS groups, evidence, findings and closure rules"
+name = "clarypt-core"
+description = "Core model for Clarypt: algorithms, TLS groups, evidence, findings and closure rules"
 license = "Apache-2.0"
 version.workspace = true
 edition.workspace = true

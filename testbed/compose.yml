@@ -5,7 +5,7 @@
 # target are in crates/qs-net/tests/testbed.rs.
 #
 #   docker compose -f testbed/compose.yml up -d --build --wait
-#   QSHIFT_TESTBED=1 cargo test -p qshift-net --test testbed
+#   CLARYPT_TESTBED=1 cargo test -p clarypt-net --test testbed
 services:
   tls-modern:
     build: ./tls

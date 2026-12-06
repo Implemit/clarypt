@@ -5,7 +5,7 @@
 //! whether the chain of trust holds. A path that does not validate, or a zone
 //! signed only with algorithms this validator cannot check, is "not checked".
 
-use qshift_egress::dns::{Dns, DnsError, DnsKey, Dnssec, Ds, validator_supports};
+use clarypt_egress::dns::{Dns, DnsError, DnsKey, Dnssec, Ds, validator_supports};
 use serde::Serialize;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

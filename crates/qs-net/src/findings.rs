@@ -6,9 +6,9 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use qshift_core::ssh::{KEX_PSEUDO, SshAlgorithm, SshKind};
-use qshift_core::{CipherSuite, EvidenceState, FindingClass, Kex, QuantumStatus, Severity, TlsVersion};
-use qshift_tls::KeyExchangeParams;
+use clarypt_core::ssh::{KEX_PSEUDO, SshAlgorithm, SshKind};
+use clarypt_core::{CipherSuite, EvidenceState, FindingClass, Kex, QuantumStatus, Severity, TlsVersion};
+use clarypt_tls::KeyExchangeParams;
 use serde::Serialize;
 
 use crate::dnssec::{
@@ -116,7 +116,8 @@ pub fn tls_findings(r: &TlsReport) -> Vec<Finding> {
     // Post-quantum key exchange.
     let pq = |draft: bool, min: EvidenceState| {
         r.groups.iter().any(|g| {
-            qshift_core::NamedGroup::by_code(g.group).is_some_and(|n| n.is_post_quantum() && n.draft == draft)
+            clarypt_core::NamedGroup::by_code(g.group)
+                .is_some_and(|n| n.is_post_quantum() && n.draft == draft)
                 && g.state.is_some_and(|s| s >= min)
         })
     };
@@ -215,8 +216,8 @@ pub fn tls_findings(r: &TlsReport) -> Vec<Finding> {
             };
             if s.classically_broken() {
                 critical |= s.export
-                    || matches!(s.cipher, qshift_core::Cipher::Null)
-                    || matches!(s.auth, qshift_core::Auth::Anon);
+                    || matches!(s.cipher, clarypt_core::Cipher::Null)
+                    || matches!(s.auth, clarypt_core::Auth::Anon);
                 push_unique(&mut broken, s.name);
             } else if matches!(s.kex, Kex::Rsa | Kex::Dh | Kex::Ecdh) {
                 push_unique(&mut no_fs, s.name);
@@ -227,7 +228,7 @@ pub fn tls_findings(r: &TlsReport) -> Vec<Finding> {
                         push_unique(&mut weak_kx, &format!("DHE {prime_bits}-bit"));
                     }
                     KeyExchangeParams::Ecdhe { group: Some(g), .. }
-                        if qshift_core::NamedGroup::by_code(g)
+                        if clarypt_core::NamedGroup::by_code(g)
                             .is_some_and(|n| n.status == QuantumStatus::ClassicallyBroken) =>
                     {
                         push_unique(&mut weak_kx, &format!("curve {g:#06x}"));
@@ -340,10 +341,10 @@ pub fn tls_findings(r: &TlsReport) -> Vec<Finding> {
 /// Chains the trust store rejects. Unsupported algorithms are untested, not untrusted,
 /// so they raise nothing here.
 fn trust_findings(r: &TlsReport, out: &mut Vec<Finding>) {
-    use qshift_tls::TrustOutcome as T;
+    use clarypt_tls::TrustOutcome as T;
     // Mail servers on port 25 deliver to each other without checking certificates,
     // unless MTA-STS or DANE says otherwise.
-    let opportunistic = r.starttls == Some(qshift_tls::Starttls::Smtp) && r.port == 25;
+    let opportunistic = r.starttls == Some(clarypt_tls::Starttls::Smtp) && r.port == 25;
     let level = if opportunistic {
         Severity::Low
     } else {
@@ -694,10 +695,10 @@ pub fn mail_findings(p: &MailPosture) -> Vec<Finding> {
             .flat_map(|h| {
                 h.dane_checks
                     .iter()
-                    .filter(|c| !c.matched() && **c != qshift_tls::DaneMatch::NotChecked)
+                    .filter(|c| !c.matched() && **c != clarypt_tls::DaneMatch::NotChecked)
                     .map(move |c| {
                         let why = match c {
-                            qshift_tls::DaneMatch::TrustAnchorChainFails(d) => {
+                            clarypt_tls::DaneMatch::TrustAnchorChainFails(d) => {
                                 format!("chain does not verify to the DANE-TA certificate: {d}")
                             }
                             _ => "no TLSA record matches the certificate".to_owned(),
@@ -1331,7 +1332,7 @@ mod tests {
     #[test]
     fn legs_merge_and_name_where_an_item_was_seen() {
         use crate::scan::IpFamily;
-        use qshift_tls::{VersionResult, VersionSupport};
+        use clarypt_tls::{VersionResult, VersionSupport};
         let leg = |family, versions: &[TlsVersion]| TlsReport {
             host: "www.example.com".into(),
             port: 443,
@@ -1382,8 +1383,8 @@ mod tests {
     #[test]
     fn trust_outcomes_become_findings() {
         use crate::scan::ChainEvidence;
-        use qshift_tls::enumerate::{VersionResult, VersionSupport};
-        use qshift_tls::{TrustOutcome, TrustResult};
+        use clarypt_tls::enumerate::{VersionResult, VersionSupport};
+        use clarypt_tls::{TrustOutcome, TrustResult};
         let chain = |leaf: &str, outcome| ChainEvidence {
             certificates: vec![leaf.to_owned(), "ca".to_owned()],
             trust: TrustResult {
@@ -1439,7 +1440,7 @@ mod tests {
         );
         let smtp = report(
             vec![chain("a", TrustOutcome::UnknownIssuer)],
-            Some(qshift_tls::Starttls::Smtp),
+            Some(clarypt_tls::Starttls::Smtp),
             25,
         );
         assert_eq!(controls(&smtp), vec![("tls.cert.untrusted", Severity::Low, 1)]);
@@ -1628,7 +1629,7 @@ mod tests {
     mod saml {
         use super::super::saml_findings;
         use crate::saml::*;
-        use qshift_core::QuantumStatus;
+        use clarypt_core::QuantumStatus;
 
         fn key(status: QuantumStatus, algorithm: &str, not_after: i64) -> SamlKey {
             SamlKey {
@@ -1744,7 +1745,7 @@ mod tests {
     mod mail {
         use super::super::mail_findings;
         use crate::mail::*;
-        use qshift_core::Severity;
+        use clarypt_core::Severity;
 
         fn host(name: &str, dane: DaneState, covered: Option<bool>) -> MailHost {
             MailHost {
@@ -1862,7 +1863,7 @@ mod tests {
         #[test]
         fn dane_problems() {
             let mut bad = host("mx1.example.com", DaneState::Published, None);
-            bad.dane_checks = vec![qshift_tls::DaneMatch::EndEntity, qshift_tls::DaneMatch::NoMatch];
+            bad.dane_checks = vec![clarypt_tls::DaneMatch::EndEntity, clarypt_tls::DaneMatch::NoMatch];
             let p = posture(
                 None,
                 vec![

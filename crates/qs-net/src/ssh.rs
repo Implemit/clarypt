@@ -13,13 +13,13 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use qshift_egress::{EgressError, Policy};
-use serde::Serialize;
+use clarypt_egress::{EgressError, Policy};
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-/// What QShift sends as its own identification string.
-pub const CLIENT_IDENT: &[u8] = b"SSH-2.0-QShift_0.1\r\n";
+/// What Clarypt sends as its own identification string.
+pub const CLIENT_IDENT: &[u8] = b"SSH-2.0-Clarypt_0.1\r\n";
 
 pub const MAX_LINE: usize = 255;
 pub const MAX_PRE_BANNER_LINES: usize = 32;
@@ -47,7 +47,7 @@ pub enum SshDecodeError {
     Protocol1(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Identification {
     /// `2.0`, or `1.99` for servers that also accept SSH 1.
     pub protocol: String,
@@ -57,7 +57,7 @@ pub struct Identification {
     pub pre_banner_lines: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KexInit {
     pub kex: Vec<String>,
     pub host_key: Vec<String>,
@@ -287,7 +287,7 @@ pub enum SshProbeError {
     Decode(#[from] SshDecodeError),
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SshServer {
     pub addr: SocketAddr,
     pub ident: Identification,
@@ -303,7 +303,7 @@ pub async fn probe_ssh(
     connect: Duration,
     exchange: Duration,
 ) -> Result<SshServer, SshProbeError> {
-    let (mut stream, addr) = qshift_egress::connect_tcp(policy, host, port, connect).await?;
+    let (mut stream, addr) = clarypt_egress::connect_tcp(policy, host, port, connect).await?;
     let read = async {
         // Both sides may send their identification at once (RFC 4253 section 4.2).
         stream.write_all(CLIENT_IDENT).await?;

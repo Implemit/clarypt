@@ -1,6 +1,6 @@
 [package]
-name = "qshift-tls"
-description = "TLS probing for Implemit QShift: version, cipher suite and group enumeration, key-exchange parameters and certificate analysis"
+name = "clarypt-tls"
+description = "TLS probing for Clarypt: version, cipher suite and group enumeration, key-exchange parameters and certificate analysis"
 license = "Apache-2.0"
 version.workspace = true
 edition.workspace = true
@@ -14,8 +14,8 @@ readme.workspace = true
 workspace = true
 
 [dependencies]
-qshift-core = { path = "../qs-core", version = "0.2.0" }
-qshift-egress = { path = "../qs-egress", version = "0.2.0" }
+clarypt-core = { path = "../qs-core", version = "0.2.0" }
+clarypt-egress = { path = "../qs-egress", version = "0.2.0" }
 getrandom = "0.4.3"
 rustls = { version = "0.23.47", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }

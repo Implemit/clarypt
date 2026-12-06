@@ -1,0 +1,27 @@
+[package]
+name = "clarypt-code"
+description = "Clarypt code scanning: cryptography used in source code and dependency manifests, read and never run"
+license = "Apache-2.0"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+homepage.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+clarypt-core = { path = "../qs-core", version = "0.2.0" }
+clarypt-net = { path = "../qs-net", version = "0.2.0" }
+ast-grep-core = "0.51.3"
+ast-grep-config = "0.51.3"
+ast-grep-language = { version = "0.51.3", default-features = false, features = ["tree-sitter-java", "tree-sitter-c-sharp", "tree-sitter-go", "tree-sitter-javascript", "tree-sitter-typescript", "tree-sitter-python"] }
+ignore = "0.4.35"
+quick-xml = "0.42.0"
+toml = "0.8.23"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1.0.154"
+thiserror = "2"

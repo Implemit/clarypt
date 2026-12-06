@@ -45,14 +45,19 @@ jobs:
         run: cargo test --workspace --locked
       - name: Lint and test with the OpenSSL engine
         run: |
-          cargo clippy -p qshift --features openssl --all-targets --locked
-          cargo test -p qshift-tls --features openssl --locked
+          cargo clippy -p clarypt --features openssl --all-targets --locked
+          cargo test -p clarypt-tls --features openssl --locked
       - name: CBOM matches the CycloneDX 1.6 schema
         run: |
-          QSHIFT_CBOM_SAMPLE="$RUNNER_TEMP/sample.cbom.json" cargo test -p qshift-net --locked cbom
+          CLARYPT_CBOM_SAMPLE="$RUNNER_TEMP/sample.cbom.json" cargo test -p clarypt-net --locked cbom
           pipx run check-jsonschema==0.33.0 \
             --schemafile https://raw.githubusercontent.com/CycloneDX/specification/1.6/schema/bom-1.6.schema.json \
             "$RUNNER_TEMP/sample.cbom.json"
+          CLARYPT_CODE_CBOM_SAMPLE="$RUNNER_TEMP/code.cbom.json" CLARYPT_CODE_DEPS_CBOM_SAMPLE="$RUNNER_TEMP/deps.cbom.json" \
+            cargo test -p clarypt-code --locked --test code
+          pipx run check-jsonschema==0.33.0 \
+            --schemafile https://raw.githubusercontent.com/CycloneDX/specification/1.6/schema/bom-1.6.schema.json \
+            "$RUNNER_TEMP/code.cbom.json" "$RUNNER_TEMP/deps.cbom.json"
 
   testbed:
     runs-on: ubuntu-24.04
@@ -72,7 +77,7 @@ jobs:
       - name: Start the testbed
         run: docker compose -f testbed/compose.yml up -d --build --wait tls-modern tls-legacy ssh-modern ssh-legacy mysql rdp ike-modern ike-legacy smtp ldap pg-tls
       - name: Scan the testbed
-        run: QSHIFT_TESTBED=1 cargo test -p qshift-net --features openssl --locked --test testbed
+        run: CLARYPT_TESTBED=1 cargo test -p clarypt-net --features openssl --locked --test testbed
       - name: Testbed logs
         if: failure()
         run: docker compose -f testbed/compose.yml logs

@@ -1,0 +1,145 @@
+id: csharp-rsa
+language: csharp
+rule:
+  any:
+    - pattern: RSA.Create($$$)
+    - pattern: new RSACryptoServiceProvider($$$)
+    - pattern: new RSACng($$$)
+    - pattern: new RSAOpenSsl($$$)
+metadata:
+  algorithm: RSA
+---
+id: csharp-dsa
+language: csharp
+rule:
+  any:
+    - pattern: DSA.Create($$$)
+    - pattern: new DSACryptoServiceProvider($$$)
+    - pattern: new DSACng($$$)
+metadata:
+  algorithm: DSA
+---
+id: csharp-ecdsa
+language: csharp
+rule:
+  any:
+    - pattern: ECDsa.Create($$$)
+    - pattern: new ECDsaCng($$$)
+    - pattern: new ECDsaOpenSsl($$$)
+metadata:
+  algorithm: ECDSA
+---
+id: csharp-ecdh
+language: csharp
+rule:
+  any:
+    - pattern: ECDiffieHellman.Create($$$)
+    - pattern: new ECDiffieHellmanCng($$$)
+metadata:
+  algorithm: ECDH
+---
+id: csharp-md5
+language: csharp
+rule:
+  any:
+    - pattern: MD5.Create($$$)
+    - pattern: MD5.HashData($$$)
+    - pattern: new MD5CryptoServiceProvider($$$)
+    - pattern: new HMACMD5($$$)
+metadata:
+  algorithm: MD5
+---
+id: csharp-sha1
+language: csharp
+rule:
+  any:
+    - pattern: SHA1.Create($$$)
+    - pattern: SHA1.HashData($$$)
+    - pattern: new SHA1Managed($$$)
+    - pattern: new SHA1CryptoServiceProvider($$$)
+    - pattern: new HMACSHA1($$$)
+metadata:
+  algorithm: SHA-1
+---
+id: csharp-3des
+language: csharp
+rule:
+  any:
+    - pattern: TripleDES.Create($$$)
+    - pattern: new TripleDESCryptoServiceProvider($$$)
+metadata:
+  algorithm: 3DES
+---
+id: csharp-des
+language: csharp
+rule:
+  any:
+    - pattern: DES.Create($$$)
+    - pattern: new DESCryptoServiceProvider($$$)
+metadata:
+  algorithm: DES
+---
+id: csharp-rc2
+language: csharp
+rule:
+  any:
+    - pattern: RC2.Create($$$)
+    - pattern: new RC2CryptoServiceProvider($$$)
+metadata:
+  algorithm: RC2
+---
+id: csharp-mlkem512
+language: csharp
+rule:
+  any:
+    - pattern: MLKem.GenerateKey(MLKemAlgorithm.MLKem512)
+metadata:
+  algorithm: ML-KEM-512
+---
+id: csharp-mlkem768
+language: csharp
+rule:
+  any:
+    - pattern: MLKem.GenerateKey(MLKemAlgorithm.MLKem768)
+metadata:
+  algorithm: ML-KEM-768
+---
+id: csharp-mlkem1024
+language: csharp
+rule:
+  any:
+    - pattern: MLKem.GenerateKey(MLKemAlgorithm.MLKem1024)
+metadata:
+  algorithm: ML-KEM-1024
+---
+id: csharp-mldsa44
+language: csharp
+rule:
+  any:
+    - pattern: MLDsa.GenerateKey(MLDsaAlgorithm.MLDsa44)
+metadata:
+  algorithm: ML-DSA-44
+---
+id: csharp-mldsa65
+language: csharp
+rule:
+  any:
+    - pattern: MLDsa.GenerateKey(MLDsaAlgorithm.MLDsa65)
+metadata:
+  algorithm: ML-DSA-65
+---
+id: csharp-mldsa87
+language: csharp
+rule:
+  any:
+    - pattern: MLDsa.GenerateKey(MLDsaAlgorithm.MLDsa87)
+metadata:
+  algorithm: ML-DSA-87
+---
+id: csharp-slhdsa
+language: csharp
+rule:
+  any:
+    - pattern: SlhDsa.GenerateKey($$$)
+metadata:
+  algorithm: SLH-DSA

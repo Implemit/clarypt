@@ -3,7 +3,7 @@
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-use qshift_egress::{EgressError, Policy};
+use clarypt_egress::{EgressError, Policy};
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -85,7 +85,7 @@ pub async fn probe_with(
     let hello = spec.build(&random, &session_id)?;
 
     let start = Instant::now();
-    let (mut stream, addr) = qshift_egress::connect_tcp(policy, host, port, limits.connect).await?;
+    let (mut stream, addr) = clarypt_egress::connect_tcp(policy, host, port, limits.connect).await?;
     let exchange = async {
         if let Some(proto) = starttls {
             upgrade(&mut stream, proto).await?;

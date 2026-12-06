@@ -1,6 +1,6 @@
-//! The one outbound network path for QShift.
+//! The one outbound network path for Clarypt.
 //!
-//! Every outbound HTTP request and raw TCP connection made by QShift code goes
+//! Every outbound HTTP request and raw TCP connection made by Clarypt code goes
 //! through this crate. It resolves names itself, checks every resolved address
 //! against a [`Policy`], and connects only to the address it checked, so DNS
 //! rebinding cannot swap in a private address between check and connect.
@@ -256,9 +256,9 @@ impl HttpClient {
             .connect_timeout(policy.connect_timeout)
             .timeout(policy.request_timeout)
             .user_agent(concat!(
-                "QShift/",
+                "Clarypt/",
                 env!("CARGO_PKG_VERSION"),
-                " (+https://qshift.implemit.com/scanner)"
+                " (+https://clarypt.com/scanner)"
             ))
             .build()?;
         Ok(Self { inner, policy })
@@ -525,5 +525,16 @@ mod tests {
             resolve(&p, "127.0.0.1", 80).await.is_err(),
             "loopback can never be listed"
         );
+    }
+
+    #[tokio::test]
+    async fn internal_policy_refuses_the_internet() {
+        let Ok(p) = Policy::internal(&["192.168.10.0/24"]) else {
+            panic!("bad cidr");
+        };
+        assert!(resolve(&p, "192.168.10.20", 443).await.is_ok());
+        assert!(resolve(&p, "192.168.11.20", 443).await.is_err());
+        assert!(resolve(&p, "93.184.215.14", 443).await.is_err(), "public address");
+        assert!(resolve(&p, "169.254.169.254", 80).await.is_err());
     }
 }

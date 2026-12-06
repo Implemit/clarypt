@@ -48,13 +48,36 @@ impl TlsVersion {
 }
 
 /// A key-exchange group from the IANA registry, with its quantum status.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "GroupCode")]
 pub struct NamedGroup {
     pub code: u16,
-    pub name: &'static str,
+    pub name: crate::TableName,
     pub status: QuantumStatus,
     /// Pre-standard draft code point. Reported separately from standard hybrids.
     pub draft: bool,
+}
+
+/// A stored group is read back by its code from the registry.
+#[derive(Deserialize)]
+struct GroupCode {
+    code: u16,
+}
+
+impl TryFrom<GroupCode> for NamedGroup {
+    type Error = String;
+
+    fn try_from(c: GroupCode) -> Result<Self, String> {
+        Self::by_code(c.code)
+            .copied()
+            .ok_or_else(|| format!("unknown group 0x{:04x}", c.code))
+    }
+}
+
+/// A group name read back from a stored report, as the registry spells it.
+pub fn group_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<&'static str, D::Error> {
+    let name = String::deserialize(d)?;
+    Ok(NamedGroup::by_name(&name).map_or("unknown", |g| g.name))
 }
 
 const fn g(code: u16, name: &'static str, status: QuantumStatus, draft: bool) -> NamedGroup {

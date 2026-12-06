@@ -3,8 +3,8 @@
 //! must keep to its entity and certificate limits.
 #![no_main]
 
+use clarypt_net::saml::{parse_datetime, parse_metadata};
 use libfuzzer_sys::fuzz_target;
-use qshift_net::saml::{parse_datetime, parse_metadata};
 use quick_xml::Reader;
 use quick_xml::events::Event;
 

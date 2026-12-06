@@ -8,14 +8,14 @@
 //! Whether the TLSA records themselves are DNSSEC-validated is the caller's check:
 //! unvalidated records prove nothing.
 
-use qshift_egress::dns::Tlsa;
-use serde::Serialize;
+use clarypt_egress::dns::Tlsa;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256, Sha512};
 use x509_parser::prelude::{FromDer, X509Certificate};
 
 use crate::trust::{TrustOutcome, validate_with_anchor};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "result", content = "detail", rename_all = "snake_case")]
 pub enum DaneMatch {
     /// A DANE-EE record matches the server's certificate or key.

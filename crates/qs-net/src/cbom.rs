@@ -7,8 +7,9 @@
 
 use std::collections::BTreeMap;
 
-use qshift_core::{Auth, Cipher, CipherSuite, Kex, NamedGroup, QuantumStatus, TlsVersion};
-use qshift_tls::VersionSupport;
+use clarypt_core::{Auth, Cipher, CipherSuite, Kex, NamedGroup, QuantumStatus, TlsVersion};
+use clarypt_tls::VersionSupport;
+use clarypt_tls::cert::CertSummary;
 use serde_json::{Value, json};
 
 use crate::dnssec::DnssecPosture;
@@ -56,6 +57,12 @@ impl Algorithms {
         });
         r
     }
+}
+
+/// NIST quantum security level for an algorithm: `strong` when it resists a
+/// quantum attacker, 1 when weakened, else 0.
+pub fn nist_level(s: QuantumStatus, strong: u8) -> u8 {
+    level(s, strong)
 }
 
 fn level(s: QuantumStatus, strong: u8) -> u8 {
@@ -165,16 +172,125 @@ impl Bom {
         Self::default()
     }
 
+    /// An algorithm asset, added once. Returns its bom-ref.
+    pub fn algorithm(&mut self, name: &str, primitive: &str, nist_level: u8, oid: Option<&str>) -> String {
+        self.algs.add(name, primitive, nist_level, oid)
+    }
+
+    /// A certificate with its public key and algorithms, each added once.
+    /// Returns the certificate's bom-ref.
+    pub fn certificate(&mut self, cert: &CertSummary) -> String {
+        let cert_ref = format!("crypto/certificate/{}", cert.sha256);
+        if !self.seen.insert(cert_ref.clone()) {
+            return cert_ref;
+        }
+        let sig_ref = self.algs.add(
+            &cert.signature.algorithm,
+            "signature",
+            level(cert.signature.status, 5),
+            Some(&cert.signature.oid),
+        );
+        let key_alg = self.algs.add(
+            &cert.key.algorithm,
+            "signature",
+            level(cert.key.status, 5),
+            Some(&cert.key.oid),
+        );
+        let key_ref = format!("crypto/key/{}", cert.sha256);
+        let mut key_props = json!({ "type": "public-key", "algorithmRef": key_alg });
+        if let (Some(bits), Some(m)) = (cert.key.bits, key_props.as_object_mut()) {
+            m.insert("size".into(), json!(bits));
+        }
+        self.components.push(json!({
+            "type": "cryptographic-asset",
+            "bom-ref": key_ref,
+            "name": format!("{} public key", cert.key.algorithm),
+            "cryptoProperties": { "assetType": "related-crypto-material", "relatedCryptoMaterialProperties": key_props }
+        }));
+        self.components.push(json!({
+            "type": "cryptographic-asset",
+            "bom-ref": cert_ref,
+            "name": cert.subject,
+            "cryptoProperties": {
+                "assetType": "certificate",
+                "certificateProperties": {
+                    "subjectName": cert.subject,
+                    "issuerName": cert.issuer,
+                    "notValidBefore": rfc3339(cert.not_before),
+                    "notValidAfter": rfc3339(cert.not_after),
+                    "signatureAlgorithmRef": sig_ref,
+                    "subjectPublicKeyRef": key_ref,
+                    "certificateFormat": "X.509",
+                    "certificateExtension": "der"
+                }
+            }
+        }));
+        self.dependencies
+            .push(json!({ "ref": cert_ref, "dependsOn": [sig_ref, key_ref] }));
+        cert_ref
+    }
+
+    /// Any other component, and the bom-refs it depends on.
+    pub fn push(&mut self, component: Value, depends: Vec<String>) {
+        if let Some(r) = component.get("bom-ref").and_then(Value::as_str)
+            && !depends.is_empty()
+        {
+            self.dependencies.push(json!({ "ref": r, "dependsOn": depends }));
+        }
+        self.components.push(component);
+    }
+
+    /// Record a place an asset was found (`evidence.occurrences`).
+    pub fn occurrence(&mut self, bom_ref: &str, location: &str) {
+        self.found(bom_ref, json!({ "location": location }));
+    }
+
+    /// Record a line in a file where an asset is used, and the rule or
+    /// reason that found it.
+    pub fn occurrence_at(&mut self, bom_ref: &str, location: &str, line: usize, context: &str) {
+        self.found(
+            bom_ref,
+            json!({ "location": location, "line": line, "additionalContext": context }),
+        );
+    }
+
+    fn found(&mut self, bom_ref: &str, found: Value) {
+        let component = match self
+            .components
+            .iter_mut()
+            .find(|c| c.get("bom-ref").and_then(Value::as_str) == Some(bom_ref))
+        {
+            Some(c) => c,
+            None => match self.algs.0.get_mut(bom_ref) {
+                Some(c) => c,
+                None => return,
+            },
+        };
+        match component
+            .pointer_mut("/evidence/occurrences")
+            .and_then(Value::as_array_mut)
+        {
+            Some(list) if !list.contains(&found) => list.push(found),
+            Some(_) => {}
+            None => {
+                if let Some(m) = component.as_object_mut() {
+                    m.insert("evidence".into(), json!({ "occurrences": [found] }));
+                }
+            }
+        }
+    }
+
     /// One report per leg. Each leg's protocol entries name the address they
     /// were seen on.
     pub fn tls(&mut self, tls: &[TlsReport]) {
-        let Self {
-            algs,
-            components,
-            dependencies,
-            seen,
-        } = self;
         for r in tls.iter().filter(|r| r.reachable()) {
+            let cert_refs: Vec<String> = r.certificates.iter().map(|c| self.certificate(&c.cert)).collect();
+            let Self {
+                algs,
+                components,
+                dependencies,
+                ..
+            } = self;
             let (leg, on) = match (r.family, r.addr) {
                 (Some(f), Some(a)) => (
                     format!("{}:{}/{}", r.host, r.port, a.ip()),
@@ -188,59 +304,6 @@ impl Bom {
                 .filter(|g| g.state.is_some())
                 .filter_map(|g| group_ref(algs, g.group))
                 .collect();
-            let mut cert_refs = Vec::new();
-            for c in &r.certificates {
-                let cert = &c.cert;
-                let sig_ref = algs.add(
-                    &cert.signature.algorithm,
-                    "signature",
-                    level(cert.signature.status, 5),
-                    Some(&cert.signature.oid),
-                );
-                let key_alg = algs.add(
-                    &cert.key.algorithm,
-                    "signature",
-                    level(cert.key.status, 5),
-                    Some(&cert.key.oid),
-                );
-                let key_ref = format!("crypto/key/{}", cert.sha256);
-                let cert_ref = format!("crypto/certificate/{}", cert.sha256);
-                if !seen.insert(cert_ref.clone()) {
-                    cert_refs.push(cert_ref);
-                    continue;
-                }
-                let mut key_props = json!({ "type": "public-key", "algorithmRef": key_alg });
-                if let (Some(bits), Some(m)) = (cert.key.bits, key_props.as_object_mut()) {
-                    m.insert("size".into(), json!(bits));
-                }
-                components.push(json!({
-                    "type": "cryptographic-asset",
-                    "bom-ref": key_ref,
-                    "name": format!("{} public key", cert.key.algorithm),
-                    "cryptoProperties": { "assetType": "related-crypto-material", "relatedCryptoMaterialProperties": key_props }
-                }));
-                components.push(json!({
-                    "type": "cryptographic-asset",
-                    "bom-ref": cert_ref,
-                    "name": cert.subject,
-                    "cryptoProperties": {
-                        "assetType": "certificate",
-                        "certificateProperties": {
-                            "subjectName": cert.subject,
-                            "issuerName": cert.issuer,
-                            "notValidBefore": rfc3339(cert.not_before),
-                            "notValidAfter": rfc3339(cert.not_after),
-                            "signatureAlgorithmRef": sig_ref,
-                            "subjectPublicKeyRef": key_ref,
-                            "certificateFormat": "X.509",
-                            "certificateExtension": "der"
-                        }
-                    }
-                }));
-                dependencies.push(json!({ "ref": cert_ref, "dependsOn": [sig_ref, key_ref] }));
-                cert_refs.push(cert_ref);
-            }
-
             for v in r
                 .versions
                 .iter()
@@ -304,9 +367,9 @@ impl Bom {
             .kexinit
             .kex
             .iter()
-            .filter(|k| !qshift_core::ssh::KEX_PSEUDO.contains(&k.as_str()))
+            .filter(|k| !clarypt_core::ssh::KEX_PSEUDO.contains(&k.as_str()))
         {
-            let st = qshift_core::ssh::SshAlgorithm::status_of(qshift_core::ssh::SshKind::Kex, k);
+            let st = clarypt_core::ssh::SshAlgorithm::status_of(clarypt_core::ssh::SshKind::Kex, k);
             let primitive = if st == QuantumStatus::Hybrid {
                 "kem"
             } else {
@@ -315,7 +378,7 @@ impl Bom {
             refs.push(algs.add(k, primitive, level(st, 3), None));
         }
         for h in &s.kexinit.host_key {
-            let st = qshift_core::ssh::SshAlgorithm::status_of(qshift_core::ssh::SshKind::HostKey, h);
+            let st = clarypt_core::ssh::SshAlgorithm::status_of(clarypt_core::ssh::SshKind::HostKey, h);
             refs.push(algs.add(h, "signature", level(st, 5), None));
         }
         refs.sort();
@@ -542,7 +605,7 @@ impl Bom {
                 "timestamp": timestamp,
                 "tools": { "components": [{
                     "type": "application",
-                    "name": "qshift",
+                    "name": "clarypt",
                     "version": env!("CARGO_PKG_VERSION"),
                     "publisher": "Implemit Pty Ltd"
                 }]}
@@ -686,8 +749,8 @@ mod tests {
 
     fn tls_sample() -> TlsReport {
         use crate::scan::{CertEvidence, GroupEvidence};
-        use qshift_core::EvidenceState;
-        use qshift_tls::{
+        use clarypt_core::EvidenceState;
+        use clarypt_tls::{
             AcceptedSuite, CertSummary, KeyInfo, Preference, SignatureInfo, SuiteScan, VersionResult,
         };
         let accepted = |codes: &[u16]| {
@@ -716,7 +779,7 @@ mod tests {
                 version(TlsVersion::Tls12, VersionSupport::Supported),
                 version(
                     TlsVersion::Tls11,
-                    VersionSupport::Refused(qshift_tls::Refusal::NoAnswer),
+                    VersionSupport::Refused(clarypt_tls::Refusal::NoAnswer),
                 ),
             ],
             suites: vec![
@@ -894,7 +957,7 @@ mod tests {
                 .count(),
             1
         );
-        if let Ok(path) = std::env::var("QSHIFT_CBOM_SAMPLE") {
+        if let Ok(path) = std::env::var("CLARYPT_CBOM_SAMPLE") {
             // Every source, for the CycloneDX schema check in CI.
             let mut b = Bom::new();
             b.tls(std::slice::from_ref(&r));
@@ -1090,7 +1153,7 @@ mod tests {
     fn unreachable_tls_adds_nothing() {
         let mut r = tls_sample();
         for v in &mut r.versions {
-            v.support = VersionSupport::Refused(qshift_tls::Refusal::NoAnswer);
+            v.support = VersionSupport::Refused(clarypt_tls::Refusal::NoAnswer);
         }
         let bom = cbom(
             std::slice::from_ref(&r),

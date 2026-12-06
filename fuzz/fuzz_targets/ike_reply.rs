@@ -3,8 +3,8 @@
 //! bytes double as the initiator SPI, so most inputs reach the payload parser.
 #![no_main]
 
+use clarypt_net::ike::{Reply, parse_reply};
 use libfuzzer_sys::fuzz_target;
-use qshift_net::ike::{Reply, parse_reply};
 
 fuzz_target!(|data: &[u8]| {
     let mut spi = [0u8; 8];

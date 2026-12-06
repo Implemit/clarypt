@@ -13,14 +13,14 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use qshift_core::TlsVersion;
-use qshift_egress::EgressError;
+use clarypt_core::TlsVersion;
+use clarypt_egress::EgressError;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::aws_lc_rs::{ALL_KX_GROUPS, default_provider};
 use rustls::crypto::{CryptoProvider, SupportedKxGroup, WebPkiSupportedAlgorithms};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, SignatureScheme};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 use tokio_rustls::TlsConnector;
 
@@ -31,7 +31,7 @@ use crate::starttls::{StarttlsError, upgrade};
 /// certificates still complete; signatures with them are recorded as not verified.
 const MLDSA_SCHEMES: [u16; 3] = [0x0904, 0x0905, 0x0906];
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Confirmation {
     pub addr: SocketAddr,
     pub version: Option<TlsVersion>,
@@ -104,7 +104,7 @@ pub async fn confirm_group(t: &Target<'_>, group: u16) -> Result<Confirmation, C
     .map_err(|_| ConfirmError::Config(rustls::Error::General("bad server name".into())))?;
 
     let start = Instant::now();
-    let (mut stream, addr) = qshift_egress::connect_tcp(t.policy, t.host, t.port, t.limits.connect).await?;
+    let (mut stream, addr) = clarypt_egress::connect_tcp(t.policy, t.host, t.port, t.limits.connect).await?;
     let connector = TlsConnector::from(Arc::new(config));
     let handshake = async {
         if let Some(proto) = t.starttls {

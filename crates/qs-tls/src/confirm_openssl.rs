@@ -13,8 +13,8 @@
 use std::pin::Pin;
 use std::time::{Duration, Instant};
 
+use clarypt_core::{NamedGroup, TlsVersion};
 use openssl::ssl::{Ssl, SslContext, SslMethod, SslVerifyMode, SslVersion};
-use qshift_core::{NamedGroup, TlsVersion};
 use tokio::io::AsyncWriteExt;
 use tokio_openssl::SslStream;
 
@@ -64,7 +64,7 @@ pub async fn confirm_group_openssl(t: &Target<'_>, group: u16) -> Result<Confirm
     }
 
     let start = Instant::now();
-    let (mut stream, addr) = qshift_egress::connect_tcp(t.policy, t.host, t.port, t.limits.connect).await?;
+    let (mut stream, addr) = clarypt_egress::connect_tcp(t.policy, t.host, t.port, t.limits.connect).await?;
     let handshake = async {
         if let Some(proto) = t.starttls {
             upgrade(&mut stream, proto).await?;

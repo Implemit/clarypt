@@ -1,0 +1,138 @@
+id: python-rsa
+language: python
+rule:
+  any:
+    - pattern: rsa.generate_private_key($$$)
+    - pattern: RSA.generate($$$)
+    - pattern: RSA.import_key($$$)
+metadata:
+  algorithm: RSA
+---
+id: python-ec
+language: python
+rule:
+  any:
+    - pattern: ec.generate_private_key($$$)
+    - pattern: ECC.generate($$$)
+metadata:
+  algorithm: EC
+---
+id: python-ecdsa
+language: python
+rule:
+  any:
+    - pattern: ec.ECDSA($$$)
+metadata:
+  algorithm: ECDSA
+---
+id: python-ecdh
+language: python
+rule:
+  any:
+    - pattern: ec.ECDH()
+metadata:
+  algorithm: ECDH
+---
+id: python-dsa
+language: python
+rule:
+  any:
+    - pattern: dsa.generate_private_key($$$)
+    - pattern: DSA.generate($$$)
+metadata:
+  algorithm: DSA
+---
+id: python-dh
+language: python
+rule:
+  any:
+    - pattern: dh.generate_parameters($$$)
+metadata:
+  algorithm: DH
+---
+id: python-x25519
+language: python
+rule:
+  any:
+    - pattern: x25519.X25519PrivateKey.generate()
+    - pattern: X25519PrivateKey.generate()
+metadata:
+  algorithm: X25519
+---
+id: python-ed25519
+language: python
+rule:
+  any:
+    - pattern: ed25519.Ed25519PrivateKey.generate()
+    - pattern: Ed25519PrivateKey.generate()
+metadata:
+  algorithm: Ed25519
+---
+id: python-md5
+language: python
+rule:
+  any:
+    - pattern: hashlib.md5($$$)
+    - pattern: hashes.MD5()
+    - pattern: MD5.new($$$)
+metadata:
+  algorithm: MD5
+---
+id: python-sha1
+language: python
+rule:
+  any:
+    - pattern: hashlib.sha1($$$)
+    - pattern: hashes.SHA1()
+    - pattern: SHA1.new($$$)
+    - pattern: SHA.new($$$)
+metadata:
+  algorithm: SHA-1
+---
+id: python-3des
+language: python
+rule:
+  any:
+    - pattern: algorithms.TripleDES($$$)
+    - pattern: DES3.new($$$)
+metadata:
+  algorithm: 3DES
+---
+id: python-des
+language: python
+rule:
+  any:
+    - pattern: DES.new($$$)
+metadata:
+  algorithm: DES
+---
+id: python-rc4
+language: python
+rule:
+  any:
+    - pattern: algorithms.ARC4($$$)
+    - pattern: ARC4.new($$$)
+metadata:
+  algorithm: RC4
+---
+id: python-blowfish
+language: python
+rule:
+  any:
+    - pattern: algorithms.Blowfish($$$)
+    - pattern: Blowfish.new($$$)
+metadata:
+  algorithm: Blowfish
+---
+id: python-hashlib-new
+language: python
+rule:
+  any:
+    - pattern: hashlib.new($A, $$$)
+    - pattern: hashlib.new($A)
+constraints:
+  A:
+    kind: string
+metadata:
+  from: A
+  context: hash

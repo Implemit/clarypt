@@ -7,9 +7,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use qshift_egress::dns::{Dns, DnsError, Mx, Srv};
-use qshift_egress::{HttpClient, Policy};
-use qshift_tls::Starttls;
+use clarypt_egress::dns::{Dns, DnsError, Mx, Srv};
+use clarypt_egress::{HttpClient, Policy};
+use clarypt_tls::Starttls;
 use serde::Serialize;
 use serde_json::Value;
 

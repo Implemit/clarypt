@@ -1,6 +1,6 @@
 [package]
-name = "qshift-net"
-description = "Host scans for Implemit QShift: TLS legs with STARTTLS, SSH key exchange and host keys, and findings"
+name = "clarypt-net"
+description = "Host scans for Clarypt: TLS legs with STARTTLS, SSH key exchange and host keys, and findings"
 license = "Apache-2.0"
 version.workspace = true
 edition.workspace = true
@@ -14,11 +14,12 @@ readme.workspace = true
 workspace = true
 
 [dependencies]
-qshift-core = { path = "../qs-core", version = "0.2.0" }
-qshift-egress = { path = "../qs-egress", version = "0.2.0" }
-qshift-tls = { path = "../qs-tls", version = "0.2.0" }
+clarypt-core = { path = "../qs-core", version = "0.2.0" }
+clarypt-egress = { path = "../qs-egress", version = "0.2.0" }
+clarypt-tls = { path = "../qs-tls", version = "0.2.0" }
 aws-lc-rs = "1.19.0"
 base64 = "0.23.1"
+ipnet = "2.12.3"
 quick-xml = "0.42.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.154"
@@ -28,7 +29,7 @@ tokio = { version = "1.54.1", features = ["net", "time", "io-util", "rt", "sync"
 
 [features]
 # Complete groups rustls lacks (SecP384r1MLKEM1024, FFDHE) with a vendored OpenSSL.
-openssl = ["qshift-tls/openssl"]
+openssl = ["clarypt-tls/openssl"]
 
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["rt", "macros"] }

@@ -8,7 +8,7 @@
 use std::net::IpAddr;
 use std::time::Duration;
 
-use qshift_egress::{HttpClient, Policy};
+use clarypt_egress::{HttpClient, Policy};
 use serde::Serialize;
 
 /// One year, the floor for preload lists and the usual guidance.

@@ -1,11 +1,11 @@
 //! Read an SSH server's banner and advertised algorithms.
-//! Usage: cargo run -p qshift-net --example ssh -- example.com [port]
+//! Usage: cargo run -p clarypt-net --example ssh -- example.com [port]
 
 use std::time::Duration;
 
-use qshift_core::ssh::{KEX_PSEUDO, SshAlgorithm, SshKind};
-use qshift_egress::Policy;
-use qshift_net::{confirm_kex, confirmable_kex, probe_ssh};
+use clarypt_core::ssh::{KEX_PSEUDO, SshAlgorithm, SshKind};
+use clarypt_egress::Policy;
+use clarypt_net::{confirm_kex, confirmable_kex, probe_ssh};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {

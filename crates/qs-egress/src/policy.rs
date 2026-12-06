@@ -13,6 +13,9 @@ pub struct Policy {
     /// Private and CGNAT addresses inside these ranges are allowed.
     /// Loopback, link-local and cloud metadata addresses are never allowed.
     pub allowed_internal: Vec<IpNet>,
+    /// Public addresses are allowed. False only for an agent's internal probing,
+    /// which may reach the listed ranges and nothing else.
+    pub public: bool,
     pub allow_plain_http: bool,
     pub max_redirects: usize,
     pub max_body_bytes: usize,
@@ -28,6 +31,7 @@ impl Policy {
     pub fn internet() -> Self {
         Self {
             allowed_internal: Vec::new(),
+            public: true,
             allow_plain_http: true,
             max_redirects: 5,
             max_body_bytes: 2 * 1024 * 1024,
@@ -47,9 +51,25 @@ impl Policy {
         })
     }
 
+    /// The listed internal ranges and nothing else: no public address. An agent
+    /// probing its own network uses this, so a listed name that resolves to the
+    /// internet is refused.
+    pub fn internal(ranges: &[&str]) -> Result<Self, ipnet::AddrParseError> {
+        Ok(Self {
+            public: false,
+            ..Self::lan(ranges)?
+        })
+    }
+
     pub fn check(&self, ip: IpAddr) -> Result<(), EgressError> {
         let Some(reason) = classify(ip) else {
-            return Ok(());
+            if self.public {
+                return Ok(());
+            }
+            return Err(EgressError::Forbidden {
+                addr: ip,
+                reason: ForbiddenReason::Public,
+            });
         };
         #[cfg(test)]
         if self.test_allow.iter().any(|n| n.contains(&ip)) {

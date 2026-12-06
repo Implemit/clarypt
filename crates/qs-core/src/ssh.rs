@@ -4,11 +4,11 @@
 //! Names are matched exactly. A name not listed here is `Unknown`, which the
 //! product shows as untested, never as a pass.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::algorithm::QuantumStatus;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SshKind {
     Kex,
@@ -17,9 +17,10 @@ pub enum SshKind {
     Mac,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "SshName")]
 pub struct SshAlgorithm {
-    pub name: &'static str,
+    pub name: crate::TableName,
     pub kind: SshKind,
     pub status: QuantumStatus,
     /// Uses a primitive outside the NIST standards (sntrup761) or a name that exists
@@ -139,6 +140,23 @@ pub const KEX_PSEUDO: &[&str] = &[
     "kex-strict-s-v00@openssh.com",
     "kex-strict-c-v00@openssh.com",
 ];
+
+/// A stored algorithm is read back by kind and name from the registry.
+#[derive(Deserialize)]
+struct SshName {
+    kind: SshKind,
+    name: String,
+}
+
+impl TryFrom<SshName> for SshAlgorithm {
+    type Error = String;
+
+    fn try_from(n: SshName) -> Result<Self, String> {
+        Self::by_name(n.kind, &n.name)
+            .copied()
+            .ok_or_else(|| format!("unknown SSH algorithm {}", n.name))
+    }
+}
 
 impl SshAlgorithm {
     pub fn by_name(kind: SshKind, name: &str) -> Option<&'static SshAlgorithm> {

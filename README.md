@@ -1,21 +1,22 @@
-# qshift
+# clarypt
 
 Check a server for cryptography that quantum computers will break, and for weak
 cryptography you should already have removed.
 
 ```bash
-qshift scan example.com
-qshift scan mail.example.com:587 --starttls smtp
-qshift scan example.com --ssh
-qshift discover example.com
-qshift mail example.com
-qshift dnssec example.com
-qshift oidc https://accounts.example.com
-qshift saml https://idp.example.com/metadata
-qshift ike vpn.example.com
+clarypt scan example.com
+clarypt scan mail.example.com:587 --starttls smtp
+clarypt scan example.com --ssh
+clarypt discover example.com
+clarypt mail example.com
+clarypt dnssec example.com
+clarypt oidc https://accounts.example.com
+clarypt saml https://idp.example.com/metadata
+clarypt ike vpn.example.com
+clarypt code ./my-app --cbom app.cbom.json
 ```
 
-qshift connects to the server and tests what it really does. It does not trust what
+clarypt connects to the server and tests what it really does. It does not trust what
 the server says it supports.
 
 - **TLS:** versions from SSL 3.0 to TLS 1.3, every cipher suite with the server's
@@ -25,26 +26,42 @@ the server says it supports.
 - **SSH:** key exchange, host keys, ciphers and MACs, and strict key exchange
   (Terrapin).
 - **CBOM:** `--cbom file.json` writes a CycloneDX 1.6 cryptographic bill of materials. It works with `scan`, `ike`, `dnssec`, `oidc` and `saml`. Nothing is written when nothing was assessed.
-- **Discover:** `qshift discover` lists a domain's TLS endpoints from DNS (A, MX, SRV)
+- **Discover:** `clarypt discover` lists a domain's TLS endpoints from DNS (A, MX, SRV)
   and Certificate Transparency. It connects to nothing.
-- **Mail:** `qshift mail` checks how other mail servers must deliver to a domain:
+- **Mail:** `clarypt mail` checks how other mail servers must deliver to a domain:
   MTA-STS (mode and which MX hosts it names), TLS-RPT, and DANE. DANE counts only
   when DNSSEC validates the MX, address and TLSA records, checked from the root.
   `--scan` also scans each MX host on port 25 and matches its certificates to the
   TLSA records.
-- **HSTS:** `qshift scan` on port 443 reads the Strict-Transport-Security header the
+- **HSTS:** `clarypt scan` on port 443 reads the Strict-Transport-Security header the
   way browsers do, including on a redirect.
-- **DNSSEC:** `qshift dnssec` lists the zone's key algorithms and sizes, the DS
+- **DNSSEC:** `clarypt dnssec` lists the zone's key algorithms and sizes, the DS
   digests at the parent, and whether the chain validates from the root.
-- **OpenID Connect:** `qshift oidc` reads the discovery document and the published
+- **OpenID Connect:** `clarypt oidc` reads the discovery document and the published
   signing keys (JWKS). It flags private key material by member name and never keeps
   the values.
-- **SAML:** `qshift saml` reads the certificates in a metadata document, its signature
+- **SAML:** `clarypt saml` reads the certificates in a metadata document, its signature
   algorithms and its validUntil date.
-- **IKEv2:** `qshift ike` sends IKE_SA_INIT offers over UDP and lists the encryption,
+- **IKEv2:** `clarypt ike` sends IKE_SA_INIT offers over UDP and lists the encryption,
   PRF, integrity and Diffie-Hellman groups a VPN gateway accepts, and whether it
   takes ML-KEM as an additional key exchange (RFC 9370). It stops before
   authentication, so results are what the gateway selected.
+
+- **Code:** `clarypt code` lists where Java, C#, Go, Python, JavaScript and
+  TypeScript code calls algorithms to replace (RSA, ECDSA, ECDH, DH, DSA, MD5,
+  SHA-1, DES, 3DES, RC4) and post-quantum ones (ML-KEM, ML-DSA, SLH-DSA), with file
+  and line. It reads syntax trees with YAML rules in
+  [crates/qs-code/rules](crates/qs-code/rules), so comments and strings that only
+  mention a name do not count. Private keys pasted into code are reported by label
+  and line; nothing from the key is kept. Files are read, never built or run, and
+  `.gitignore`, hidden folders and dependency folders are skipped.
+- **Dependencies:** `clarypt code` also reads lock files and manifests (npm, PyPI,
+  Go, Cargo, Maven, Gradle, NuGet) for known cryptography libraries and runtimes.
+  Each shows its version, whether it is shipped or used only for development or
+  tests, whether the version came from a lock file or a manifest, and the first
+  version with post-quantum algorithms. The list of libraries and its sources are
+  in [crates/qs-code/src/deps.rs](crates/qs-code/src/deps.rs). `--fail` exits 1
+  when anything needs replacing or upgrading.
 
 A JWKS or SAML metadata shows which keys are published, not which one signs tokens
 today, so every key is reported with active use unknown.
@@ -52,18 +69,18 @@ today, so every key is reported with active use unknown.
 ## Install
 
 ```bash
-brew install implemit/tap/qshift
+brew install implemit/tap/clarypt
 ```
 
 Or download a build for Linux, macOS or Windows from
-[Releases](https://github.com/Implemit/qshift/releases). Each release has signed
+[Releases](https://github.com/Implemit/clarypt/releases). Each release has signed
 checksums and build provenance; [docs/releasing.md](docs/releasing.md) shows how to
 check them.
 
 From crates.io, with Rust 1.90 or later:
 
 ```bash
-cargo install --locked qshift --features openssl
+cargo install --locked clarypt --features openssl
 ```
 
 ## Example
@@ -71,7 +88,7 @@ cargo install --locked qshift --features openssl
 This is a scan of the legacy TLS server in [testbed/](testbed/):
 
 ```text
-$ qshift scan 172.30.77.11 --allow-range 172.30.77.0/24
+$ clarypt scan 172.30.77.11 --allow-range 172.30.77.0/24
 172.30.77.11:443  172.30.77.11
   Versions      TLS 1.0
   Cipher suites 14 accepted
@@ -101,7 +118,7 @@ Each result records how strong its evidence is:
 | Completed | A full handshake or key exchange finished with it alone. |
 
 A post-quantum group shows as "completed" only after a full handshake that offered
-that one group. qshift uses rustls for this, and OpenSSL for groups rustls does not
+that one group. clarypt uses rustls for this, and OpenSSL for groups rustls does not
 have (built with `--features openssl`). A group neither engine can finish shows as
 "selected, not confirmed", never as a pass.
 
@@ -117,42 +134,43 @@ certificate authorities do not issue ML-DSA certificates. They do not fail a sca
 | 2 | Nothing was assessed, for example the server did not answer. |
 
 ```bash
-qshift scan example.com --fail-on high --json > qshift.json
+clarypt scan example.com --fail-on high --json > clarypt.json
 ```
 
 ## Scanning rules
 
-Scan only servers you own or have permission to test. By default qshift connects only
+Scan only servers you own or have permission to test. By default clarypt connects only
 to public internet addresses. Private ranges need `--allow-range`, and loopback,
-link-local and cloud metadata addresses are always refused. qshift pauses between
+link-local and cloud metadata addresses are always refused. clarypt pauses between
 connections (`--pause-ms`, 50 by default).
 
 ## Crates
 
 | Crate | What it does |
 |---|---|
-| `qshift-core` | Algorithm, cipher suite, group and SSH registries; evidence and finding types |
-| `qshift-egress` | The only outbound network path: destination policy and address checks |
-| `qshift-tls` | TLS ClientHello prober, enumeration, certificates, STARTTLS, rustls and OpenSSL confirmation |
-| `qshift-net` | TLS, SSH, IKEv2, DNSSEC, OIDC and SAML checks, findings and CBOM output |
-| `qshift` | The command-line tool |
+| `clarypt-core` | Algorithm, cipher suite, group and SSH registries; evidence and finding types |
+| `clarypt-egress` | The only outbound network path: destination policy and address checks |
+| `clarypt-tls` | TLS ClientHello prober, enumeration, certificates, STARTTLS, rustls and OpenSSL confirmation |
+| `clarypt-net` | TLS, SSH, IKEv2, DNSSEC, OIDC and SAML checks, findings and CBOM output |
+| `clarypt-code` | Cryptography used in source code, from ast-grep rule packs |
+| `clarypt` | The command-line tool |
 
 ## Development
 
 ```bash
 cargo test --workspace
 docker compose -f testbed/compose.yml up -d --build --wait
-QSHIFT_TESTBED=1 cargo test -p qshift-net --features openssl --test testbed
+CLARYPT_TESTBED=1 cargo test -p clarypt-net --features openssl --test testbed
 ```
 
 Every parser of server bytes has a fuzz target in [fuzz/](fuzz/). See
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
-## QShift Cloud
+## Clarypt Cloud
 
-This repository is the open engine of Implemit QShift. The hosted service adds
+This repository is the open engine of Clarypt. The hosted service adds
 scheduled scans, an agent for internal hosts, cloud and code scanning, fix tracking
-and reports: https://qshift.implemit.com
+and reports: https://clarypt.com
 
 ## Licence
 

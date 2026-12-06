@@ -1,0 +1,191 @@
+id: js-createhash
+language: javascript
+rule:
+  any:
+    - pattern: crypto.createHash($A, $$$)
+    - pattern: crypto.createHash($A)
+    - pattern: createHash($A, $$$)
+    - pattern: createHash($A)
+constraints:
+  A:
+    kind: string
+metadata:
+  from: A
+  context: hash
+---
+id: js-createhmac
+language: javascript
+rule:
+  any:
+    - pattern: crypto.createHmac($A, $$$)
+    - pattern: crypto.createHmac($A)
+    - pattern: createHmac($A, $$$)
+    - pattern: createHmac($A)
+constraints:
+  A:
+    kind: string
+metadata:
+  from: A
+  context: mac
+---
+id: js-createcipheriv
+language: javascript
+rule:
+  any:
+    - pattern: crypto.createCipheriv($A, $$$)
+    - pattern: crypto.createCipheriv($A)
+    - pattern: createCipheriv($A, $$$)
+    - pattern: createCipheriv($A)
+constraints:
+  A:
+    kind: string
+metadata:
+  from: A
+  context: cipher
+---
+id: js-createdecipheriv
+language: javascript
+rule:
+  any:
+    - pattern: crypto.createDecipheriv($A, $$$)
+    - pattern: crypto.createDecipheriv($A)
+    - pattern: createDecipheriv($A, $$$)
+    - pattern: createDecipheriv($A)
+constraints:
+  A:
+    kind: string
+metadata:
+  from: A
+  context: cipher
+---
+id: js-createsign
+language: javascript
+rule:
+  any:
+    - pattern: crypto.createSign($A, $$$)
+    - pattern: crypto.createSign($A)
+    - pattern: createSign($A, $$$)
+    - pattern: createSign($A)
+constraints:
+  A:
+    kind: string
+metadata:
+  from: A
+  context: signature
+---
+id: js-createverify
+language: javascript
+rule:
+  any:
+    - pattern: crypto.createVerify($A, $$$)
+    - pattern: crypto.createVerify($A)
+    - pattern: createVerify($A, $$$)
+    - pattern: createVerify($A)
+constraints:
+  A:
+    kind: string
+metadata:
+  from: A
+  context: signature
+---
+id: js-generatekeypairsync
+language: javascript
+rule:
+  any:
+    - pattern: crypto.generateKeyPairSync($A, $$$)
+    - pattern: crypto.generateKeyPairSync($A)
+    - pattern: generateKeyPairSync($A, $$$)
+    - pattern: generateKeyPairSync($A)
+constraints:
+  A:
+    kind: string
+metadata:
+  from: A
+  context: keypair
+---
+id: js-generatekeypair
+language: javascript
+rule:
+  any:
+    - pattern: crypto.generateKeyPair($A, $$$)
+    - pattern: crypto.generateKeyPair($A)
+    - pattern: generateKeyPair($A, $$$)
+    - pattern: generateKeyPair($A)
+constraints:
+  A:
+    kind: string
+metadata:
+  from: A
+  context: keypair
+---
+id: js-createecdh
+language: javascript
+rule:
+  any:
+    - pattern: crypto.createECDH($A, $$$)
+    - pattern: crypto.createECDH($A)
+    - pattern: createECDH($A, $$$)
+    - pattern: createECDH($A)
+constraints:
+  A:
+    kind: string
+metadata:
+  from: A
+  context: key-agree
+---
+id: js-dh
+language: javascript
+rule:
+  any:
+    - pattern: crypto.createDiffieHellman($$$)
+    - pattern: crypto.getDiffieHellman($$$)
+    - pattern: createDiffieHellman($$$)
+    - pattern: getDiffieHellman($$$)
+metadata:
+  algorithm: DH
+---
+id: js-rsa
+language: javascript
+rule:
+  any:
+    - pattern: forge.pki.rsa.generateKeyPair($$$)
+metadata:
+  algorithm: RSA
+---
+id: js-md5
+language: javascript
+rule:
+  any:
+    - pattern: forge.md.md5.create()
+metadata:
+  algorithm: MD5
+---
+id: js-sha1
+language: javascript
+rule:
+  any:
+    - pattern: forge.md.sha1.create()
+metadata:
+  algorithm: SHA-1
+---
+id: js-webcrypto
+language: javascript
+rule:
+  kind: pair
+  all:
+    - has:
+        field: key
+        regex: ^["']?name["']?$
+    - has:
+        field: value
+        kind: string
+        pattern: $A
+  inside:
+    kind: call_expression
+    stopBy: end
+    has:
+      field: function
+      regex: subtle\.(generateKey|importKey|sign|verify|encrypt|decrypt|deriveKey|deriveBits)$
+metadata:
+  from: A
+  context: keypair

@@ -19,6 +19,8 @@ pub enum ForbiddenReason {
     Broadcast,
     /// IPv6 transition forms that tunnel to an address we cannot see (Teredo, ORCHID).
     Tunnel,
+    /// A public address, refused by a policy for internal probing only.
+    Public,
 }
 
 impl fmt::Display for ForbiddenReason {
@@ -35,6 +37,7 @@ impl fmt::Display for ForbiddenReason {
             Self::Reserved => "reserved range",
             Self::Broadcast => "broadcast address",
             Self::Tunnel => "tunnelled address",
+            Self::Public => "public address outside the listed ranges",
         };
         f.write_str(s)
     }

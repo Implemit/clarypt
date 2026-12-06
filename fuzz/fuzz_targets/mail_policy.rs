@@ -3,8 +3,8 @@
 //! the limits RFC 8461 sets.
 #![no_main]
 
+use clarypt_net::mail::{StsMode, mx_matches, parse_sts_policy, parse_sts_record, parse_tls_rpt};
 use libfuzzer_sys::fuzz_target;
-use qshift_net::mail::{StsMode, mx_matches, parse_sts_policy, parse_sts_record, parse_tls_rpt};
 
 fuzz_target!(|data: &[u8]| {
     let text = String::from_utf8_lossy(data);

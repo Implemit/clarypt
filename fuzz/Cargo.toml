@@ -13,10 +13,10 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-qshift-core = { path = "../crates/qs-core" }
-qshift-egress = { path = "../crates/qs-egress" }
-qshift-net = { path = "../crates/qs-net" }
-qshift-tls = { path = "../crates/qs-tls" }
+clarypt-core = { path = "../crates/qs-core" }
+clarypt-egress = { path = "../crates/qs-egress" }
+clarypt-net = { path = "../crates/qs-net" }
+clarypt-tls = { path = "../crates/qs-tls" }
 quick-xml = "0.42"
 tokio = { version = "1.54.1", default-features = false }
 url = "2"

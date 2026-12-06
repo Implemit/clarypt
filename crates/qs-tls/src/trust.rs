@@ -12,12 +12,12 @@ use rustls::client::WebPkiServerVerifier;
 use rustls::client::danger::ServerCertVerifier;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{CertificateError, Error, RootCertStore};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// The store every result names. Kept in step with `Cargo.lock` by a test.
 pub const MOZILLA_STORE: &str = "Mozilla CA (webpki-roots 1.0.12)";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrustOutcome {
     /// Chains to the store, valid now, valid for the name.
@@ -41,9 +41,10 @@ pub enum TrustOutcome {
     NotChecked,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrustResult {
-    pub store: &'static str,
+    #[serde(deserialize_with = "store_name")]
+    pub store: clarypt_core::TableName,
     pub outcome: TrustOutcome,
     /// The name the chain was checked for.
     pub name: Option<String>,
@@ -77,6 +78,18 @@ pub fn validate(chain: &[Vec<u8>], name: &str, now: u64) -> TrustResult {
 
 /// The store named when a chain is checked against a DANE-TA certificate.
 pub const DANE_TA_STORE: &str = "DANE-TA certificate from DNS";
+
+/// A store named in a report from another build, such as an older agent.
+pub const OTHER_STORE: &str = "Another trust store";
+
+/// A store name read back from a stored report.
+fn store_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<&'static str, D::Error> {
+    let name = String::deserialize(d)?;
+    Ok([MOZILLA_STORE, DANE_TA_STORE]
+        .into_iter()
+        .find(|s| *s == name)
+        .unwrap_or(OTHER_STORE))
+}
 
 /// Check `chain` for `name` at `now` against `anchor` (DER) alone, as DANE-TA does.
 pub fn validate_with_anchor(chain: &[Vec<u8>], anchor: &[u8], name: &str, now: u64) -> TrustResult {

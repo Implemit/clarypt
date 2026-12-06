@@ -13,18 +13,18 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use qshift_core::ssh::{SshAlgorithm, SshKind};
-use qshift_core::{EvidenceState, QuantumStatus};
-use qshift_egress::{EgressError, Policy};
+use clarypt_core::ssh::{SshAlgorithm, SshKind};
+use clarypt_core::{EvidenceState, QuantumStatus};
+use clarypt_egress::{EgressError, Policy};
 use russh::client::{self, Handler, Session};
 use russh::keys::{Algorithm, EcdsaCurve, PublicKeyOrCertificate};
 use russh::{Disconnect, kex};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::ssh::SshServer;
 
 /// What the finished key exchange used.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SshConfirmation {
     pub addr: SocketAddr,
     pub kex: String,
@@ -144,7 +144,7 @@ pub async fn confirm_kex(
     let seen = Arc::new(Mutex::new(Seen::default()));
 
     let start = Instant::now();
-    let (stream, addr) = qshift_egress::connect_tcp(policy, host, port, connect).await?;
+    let (stream, addr) = clarypt_egress::connect_tcp(policy, host, port, connect).await?;
     let handle = tokio::time::timeout(
         exchange,
         client::connect_stream(Arc::new(config), stream, Capture(seen.clone())),
@@ -176,7 +176,7 @@ pub async fn confirm_kex(
 }
 
 /// Evidence for one advertised key exchange method.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KexEvidence {
     pub name: String,
     /// `Offered` (advertised only) or `Completed`.

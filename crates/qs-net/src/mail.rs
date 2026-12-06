@@ -11,9 +11,9 @@
 
 use std::time::Duration;
 
-use qshift_egress::dns::{Checked, Dns, DnsError, Dnssec, Tlsa};
-use qshift_egress::{HttpClient, Policy};
-use qshift_tls::DaneMatch;
+use clarypt_egress::dns::{Checked, Dns, DnsError, Dnssec, Tlsa};
+use clarypt_egress::{HttpClient, Policy};
+use clarypt_tls::DaneMatch;
 use serde::Serialize;
 
 use crate::discover::normalise_domain;
@@ -174,7 +174,7 @@ pub async fn mail_posture(domain: &str) -> Result<MailPosture, MailError> {
     let (mx_records, mx_dnssec, implicit) = match retry(|| dns.mx_checked(&domain)).await {
         Ok(c) => (c.records, DnssecState::of(c.dnssec, validating), false),
         Err(DnsError::NotFound) => (
-            vec![qshift_egress::dns::Mx {
+            vec![clarypt_egress::dns::Mx {
                 preference: 0,
                 exchange: domain.clone(),
             }],
@@ -267,7 +267,7 @@ fn failed_tlsa(
 
 async fn mail_host(
     dns: &Dns,
-    mx: &qshift_egress::dns::Mx,
+    mx: &clarypt_egress::dns::Mx,
     implicit: bool,
     mx_dnssec: DnssecState,
     validating: bool,
@@ -351,7 +351,7 @@ fn dane_state(
     if !unsigned.is_empty() {
         return DaneState::NotValidated(format!("DNSSEC does not validate the {}", unsigned.join(", ")));
     }
-    if !tlsa.records.iter().any(qshift_tls::dane::usable) {
+    if !tlsa.records.iter().any(clarypt_tls::dane::usable) {
         return DaneState::Unusable;
     }
     DaneState::Published
@@ -380,7 +380,7 @@ pub fn check_dane(p: &mut MailPosture, host: &str, legs: &[TlsReport], now: u64)
     h.dane_checks = legs
         .iter()
         .flat_map(|leg| &leg.chains)
-        .map(|c| qshift_tls::dane::check(&h.tlsa_records, &c.der, host, now))
+        .map(|c| clarypt_tls::dane::check(&h.tlsa_records, &c.der, host, now))
         .collect();
     if h.dane_checks.is_empty() {
         h.dane_checks.push(DaneMatch::NotChecked);

@@ -5,6 +5,7 @@ members = [
   "crates/qs-egress",
   "crates/qs-tls",
   "crates/qs-net",
+  "crates/qs-code",
   "crates/qs-cli",
 ]
 
@@ -13,8 +14,8 @@ version = "0.2.0"
 edition = "2024"
 rust-version = "1.90"
 authors = ["Implemit Pty Ltd"]
-homepage = "https://qshift.implemit.com"
-repository = "https://github.com/Implemit/qshift"
+homepage = "https://clarypt.com"
+repository = "https://github.com/Implemit/clarypt"
 readme = "README.md"
 
 [workspace.lints.rust]

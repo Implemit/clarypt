@@ -5,4 +5,19 @@ ignore = [
   # russh-util's wasm32-only dependency; no target we build compiles it.
   # Check `cargo tree -i chrono -e normal` stays empty. Review 2027-03-01.
   "RUSTSEC-2026-0543",
+  # Typst (crates/qs-report, PDF reports) brings these in; no fixed release
+  # exists for typst 0.15.1. The report template reads only JSON from
+  # sys.inputs, its World serves no files, and it uses no bibliography, XML,
+  # YAML, syntax highlighting or images (test template_uses_no_file_parsers),
+  # so the quick-xml (CSL styles), serde_yaml and syntect code never runs.
+  # rustybuzz and ttf-parser shape only the fonts embedded in the crate.
+  # Review 2027-03-01 or with the next typst release.
+  "RUSTSEC-2026-0194", # quick-xml duplicate attribute check (citationberg)
+  "RUSTSEC-2026-0195", # quick-xml NsReader allocation (citationberg)
+  "RUSTSEC-2025-0141", # bincode unmaintained (syntect)
+  "RUSTSEC-2024-0436", # paste unmaintained (proc macro, biblatex)
+  "RUSTSEC-2026-0206", # rustybuzz unmaintained (font shaping)
+  "RUSTSEC-2026-0192", # ttf-parser unmaintained (font parsing)
+  "RUSTSEC-2024-0449", # unsafe-libyaml unmaintained (serde_yaml, hayagriva)
+  "RUSTSEC-2024-0320", # yaml-rust unmaintained (syntect)
 ]

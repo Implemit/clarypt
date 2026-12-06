@@ -1,4 +1,4 @@
-//! TLS probing for Implemit QShift.
+//! TLS probing for Clarypt.
 //!
 //! `client_hello` builds exactly the offer a probe needs, `server_response`
 //! parses the answer under hard size limits, and `probe` runs one exchange

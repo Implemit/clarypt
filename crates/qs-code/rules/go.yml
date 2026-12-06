@@ -1,0 +1,137 @@
+id: go-rsa
+language: go
+rule:
+  kind: call_expression
+  has:
+    field: function
+    regex: ^(rsa\.GenerateKey|rsa\.GenerateMultiPrimeKey|rsa\.SignPKCS1v15|rsa\.SignPSS|rsa\.EncryptOAEP|rsa\.EncryptPKCS1v15)$
+metadata:
+  algorithm: RSA
+---
+id: go-ecdsa
+language: go
+rule:
+  kind: call_expression
+  has:
+    field: function
+    regex: ^(ecdsa\.GenerateKey|ecdsa\.Sign|ecdsa\.SignASN1)$
+metadata:
+  algorithm: ECDSA
+---
+id: go-ecdh
+language: go
+rule:
+  kind: call_expression
+  has:
+    field: function
+    regex: ^(ecdh\.P256|ecdh\.P384|ecdh\.P521)$
+metadata:
+  algorithm: ECDH
+---
+id: go-x25519
+language: go
+rule:
+  kind: call_expression
+  has:
+    field: function
+    regex: ^(ecdh\.X25519|curve25519\.X25519)$
+metadata:
+  algorithm: X25519
+---
+id: go-ed25519
+language: go
+rule:
+  kind: call_expression
+  has:
+    field: function
+    regex: ^(ed25519\.GenerateKey|ed25519\.Sign|ed25519\.NewKeyFromSeed)$
+metadata:
+  algorithm: Ed25519
+---
+id: go-dsa
+language: go
+rule:
+  kind: call_expression
+  has:
+    field: function
+    regex: ^(dsa\.GenerateKey|dsa\.GenerateParameters)$
+metadata:
+  algorithm: DSA
+---
+id: go-md5
+language: go
+rule:
+  kind: call_expression
+  has:
+    field: function
+    regex: ^(md5\.New|md5\.Sum)$
+metadata:
+  algorithm: MD5
+---
+id: go-sha1
+language: go
+rule:
+  kind: call_expression
+  has:
+    field: function
+    regex: ^(sha1\.New|sha1\.Sum)$
+metadata:
+  algorithm: SHA-1
+---
+id: go-des
+language: go
+rule:
+  kind: call_expression
+  has:
+    field: function
+    regex: ^(des\.NewCipher)$
+metadata:
+  algorithm: DES
+---
+id: go-3des
+language: go
+rule:
+  kind: call_expression
+  has:
+    field: function
+    regex: ^(des\.NewTripleDESCipher)$
+metadata:
+  algorithm: 3DES
+---
+id: go-rc4
+language: go
+rule:
+  kind: call_expression
+  has:
+    field: function
+    regex: ^(rc4\.NewCipher)$
+metadata:
+  algorithm: RC4
+---
+id: go-mlkem768
+language: go
+rule:
+  kind: call_expression
+  has:
+    field: function
+    regex: ^(mlkem\.GenerateKey768|mlkem\.NewDecapsulationKey768|mlkem\.NewEncapsulationKey768)$
+metadata:
+  algorithm: ML-KEM-768
+---
+id: go-mlkem1024
+language: go
+rule:
+  kind: call_expression
+  has:
+    field: function
+    regex: ^(mlkem\.GenerateKey1024|mlkem\.NewDecapsulationKey1024|mlkem\.NewEncapsulationKey1024)$
+metadata:
+  algorithm: ML-KEM-1024
+---
+id: go-x25519mlkem768
+language: go
+rule:
+  kind: selector_expression
+  regex: ^tls\.X25519MLKEM768$
+metadata:
+  algorithm: X25519MLKEM768

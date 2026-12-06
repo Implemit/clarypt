@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use qshift_core::QuantumStatus;
-use qshift_egress::{HttpClient, Policy};
+use clarypt_core::QuantumStatus;
+use clarypt_egress::{HttpClient, Policy};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
 use serde::Serialize;
@@ -243,7 +243,7 @@ fn push_key(out: &mut SamlMetadata, entity: &str, role: &str, purpose: Option<&s
             .push(format!("{}: the certificate is not base64", label()));
         return;
     };
-    let Ok(c) = qshift_tls::cert::summarise(&der) else {
+    let Ok(c) = clarypt_tls::cert::summarise(&der) else {
         out.unreadable
             .push(format!("{}: the certificate does not parse", label()));
         return;

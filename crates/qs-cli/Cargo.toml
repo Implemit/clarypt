@@ -1,5 +1,5 @@
 [package]
-name = "qshift"
+name = "clarypt"
 description = "Check servers for weak and quantum-vulnerable cryptography: TLS versions, suites, post-quantum key exchange, certificates and SSH"
 license = "Apache-2.0"
 version.workspace = true
@@ -16,14 +16,15 @@ categories = ["command-line-utilities", "cryptography"]
 workspace = true
 
 [[bin]]
-name = "qshift"
+name = "clarypt"
 path = "src/main.rs"
 
 [dependencies]
-qshift-core = { path = "../qs-core", version = "0.2.0" }
-qshift-egress = { path = "../qs-egress", version = "0.2.0" }
-qshift-net = { path = "../qs-net", version = "0.2.0" }
-qshift-tls = { path = "../qs-tls", version = "0.2.0" }
+clarypt-code = { path = "../qs-code", version = "0.2.0" }
+clarypt-core = { path = "../qs-core", version = "0.2.0" }
+clarypt-egress = { path = "../qs-egress", version = "0.2.0" }
+clarypt-net = { path = "../qs-net", version = "0.2.0" }
+clarypt-tls = { path = "../qs-tls", version = "0.2.0" }
 clap = { version = "4.6.10", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.154"
@@ -32,4 +33,4 @@ tokio = { version = "1.54.1", features = ["rt", "macros", "time"] }
 
 [features]
 # Complete groups rustls lacks (SecP384r1MLKEM1024, FFDHE) with a vendored OpenSSL.
-openssl = ["qshift-net/openssl"]
+openssl = ["clarypt-net/openssl"]

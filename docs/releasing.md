@@ -1,4 +1,4 @@
-# Releasing qshift
+# Releasing clarypt
 
 ## Cut a release
 
@@ -6,7 +6,7 @@
 2. Tag the commit and push the tag:
 
    ```bash
-   git tag -s v0.1.0 -m "qshift 0.1.0"
+   git tag -s v0.1.0 -m "clarypt 0.1.0"
    git push origin v0.1.0
    ```
 
@@ -15,7 +15,7 @@
    archive, adds a CycloneDX SBOM and publishes the GitHub release.
 4. After the GitHub release, the `crates` job publishes the five crates to
    crates.io with trusted publishing. No token is stored: crates.io trusts
-   `release.yml` in Implemit/qshift running in the `crates-io` environment.
+   `release.yml` in Implemit/clarypt running in the `crates-io` environment.
 5. Update the Homebrew formula:
 
    ```bash
@@ -44,22 +44,22 @@ from source), so groups rustls cannot complete are still confirmed.
 
 macOS binaries are not notarised until the Apple Developer ID is in place.
 Homebrew installs run as normal; a browser download needs
-`xattr -d com.apple.quarantine qshift`.
+`xattr -d com.apple.quarantine clarypt`.
 
 ## Verify a download
 
 ```bash
 cosign verify-blob --bundle SHA256SUMS.sigstore.json \
-  --certificate-identity "https://github.com/Implemit/qshift/.github/workflows/release.yml@refs/tags/v0.1.0" \
+  --certificate-identity "https://github.com/Implemit/clarypt/.github/workflows/release.yml@refs/tags/v0.1.0" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
-gh attestation verify qshift-0.1.0-x86_64-unknown-linux-musl.tar.gz --repo Implemit/qshift
+gh attestation verify clarypt-0.1.0-x86_64-unknown-linux-musl.tar.gz --repo Implemit/clarypt
 ```
 
 ## Still to add
 
 - winget manifest (a pull request to microsoft/winget-pkgs per release).
 - apt and rpm repositories.
-- PyPI, npm and Docker Hub names. crates.io has qshift, qshift-core,
-  qshift-egress, qshift-tls and qshift-net.
+- PyPI, npm and Docker Hub names. crates.io has clarypt, clarypt-core,
+  clarypt-egress, clarypt-tls and clarypt-net.

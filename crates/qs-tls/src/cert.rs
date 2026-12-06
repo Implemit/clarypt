@@ -6,8 +6,8 @@
 //! full here. Unknown algorithms are kept by OID with status `Unknown`, which
 //! the product shows as untested, never as a pass.
 
-use qshift_core::QuantumStatus;
-use serde::Serialize;
+use clarypt_core::QuantumStatus;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use x509_parser::extensions::{GeneralName, ParsedExtension};
 use x509_parser::prelude::{FromDer, X509Certificate};
@@ -15,7 +15,7 @@ use x509_parser::public_key::PublicKey;
 
 const OID_SCT_LIST: &str = "1.3.6.1.4.1.11129.2.4.2";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyInfo {
     pub algorithm: String,
     pub oid: String,
@@ -24,14 +24,14 @@ pub struct KeyInfo {
     pub status: QuantumStatus,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignatureInfo {
     pub algorithm: String,
     pub oid: String,
     pub status: QuantumStatus,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CertSummary {
     /// SHA-256 of the DER, lowercase hex.
     pub sha256: String,

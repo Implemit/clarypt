@@ -321,6 +321,59 @@ dependencies = [
 ]
 
 [[package]]
+name = "clarypt-core"
+version = "0.2.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "clarypt-egress"
+version = "0.2.0"
+dependencies = [
+ "hickory-resolver",
+ "ipnet",
+ "reqwest",
+ "thiserror",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "clarypt-net"
+version = "0.2.0"
+dependencies = [
+ "aws-lc-rs",
+ "base64",
+ "clarypt-core",
+ "clarypt-egress",
+ "clarypt-tls",
+ "quick-xml",
+ "russh",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "clarypt-tls"
+version = "0.2.0"
+dependencies = [
+ "clarypt-core",
+ "clarypt-egress",
+ "getrandom 0.4.3",
+ "rustls",
+ "serde",
+ "sha2",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "webpki-roots",
+ "x509-parser",
+]
+
+[[package]]
 name = "cmake"
 version = "0.1.58"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1852,67 +1905,14 @@ dependencies = [
 name = "qs-fuzz"
 version = "0.0.0"
 dependencies = [
+ "clarypt-core",
+ "clarypt-egress",
+ "clarypt-net",
+ "clarypt-tls",
  "libfuzzer-sys",
- "qshift-core",
- "qshift-egress",
- "qshift-net",
- "qshift-tls",
  "quick-xml",
  "tokio",
  "url",
-]
-
-[[package]]
-name = "qshift-core"
-version = "0.2.0"
-dependencies = [
- "serde",
-]
-
-[[package]]
-name = "qshift-egress"
-version = "0.2.0"
-dependencies = [
- "hickory-resolver",
- "ipnet",
- "reqwest",
- "thiserror",
- "tokio",
- "url",
-]
-
-[[package]]
-name = "qshift-net"
-version = "0.2.0"
-dependencies = [
- "aws-lc-rs",
- "base64",
- "qshift-core",
- "qshift-egress",
- "qshift-tls",
- "quick-xml",
- "russh",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
-]
-
-[[package]]
-name = "qshift-tls"
-version = "0.2.0"
-dependencies = [
- "getrandom 0.4.3",
- "qshift-core",
- "qshift-egress",
- "rustls",
- "serde",
- "sha2",
- "thiserror",
- "tokio",
- "tokio-rustls",
- "webpki-roots",
- "x509-parser",
 ]
 
 [[package]]
