@@ -54,9 +54,24 @@ impl ScoreCategory {
             || control.starts_with("ssh.kex.pq-unconfirmed")
             || control.starts_with("ike.kex.no-pq")
             || control.starts_with("ike.kex.pq-not-preferred")
+            || control.ends_with(".no-pq")
+            || control == "aws.kms.encryption-quantum-vulnerable"
+            || control.starts_with("azure.keyvault.")
+            || control.starts_with("code.kex.")
+            || control.starts_with("code.library.")
         {
             Self::FutureConfidentiality
-        } else if control.starts_with("tls.cert.") || control.starts_with("ssh.hostkey.") {
+        } else if control.starts_with("tls.cert.")
+            || control.starts_with("ssh.hostkey.")
+            || control.starts_with("host.cert.")
+            || control.starts_with("host.key.")
+            || control.starts_with("host.ssh.")
+            || control.starts_with("aws.acm.")
+            || control.starts_with("aws.iam-cert.")
+            || control == "aws.kms.signing-quantum-vulnerable"
+            || control.starts_with("entra.certificate.")
+            || control.starts_with("code.signature.")
+        {
             Self::Authenticity
         } else {
             Self::Current

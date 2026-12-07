@@ -18,7 +18,7 @@ hickory-resolver = { version = "0.26.4", features = ["dnssec-aws-lc-rs"] }
 ipnet = "2.12.3"
 reqwest = { version = "0.13.5", default-features = false, features = ["http2", "rustls"] }
 thiserror = "2.0.21"
-tokio = { version = "1.54.1", features = ["net", "time", "rt", "macros"] }
+tokio = { version = "1.54.1", features = ["net", "time", "rt", "macros", "fs", "io-util"] }
 url = "2.5.9"
 
 [dev-dependencies]

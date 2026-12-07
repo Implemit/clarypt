@@ -254,6 +254,35 @@ impl Bom {
         );
     }
 
+    /// Record where an asset is, and the rule or reason that found it there.
+    pub fn occurrence_for(&mut self, bom_ref: &str, location: &str, context: &str) {
+        self.found(
+            bom_ref,
+            json!({ "location": location, "additionalContext": context }),
+        );
+    }
+
+    /// Add a property to a component, once.
+    pub fn property(&mut self, bom_ref: &str, name: &str, value: &str) {
+        let Some(component) = self
+            .components
+            .iter_mut()
+            .find(|c| c.get("bom-ref").and_then(Value::as_str) == Some(bom_ref))
+        else {
+            return;
+        };
+        let p = json!({ "name": name, "value": value });
+        match component.get_mut("properties").and_then(Value::as_array_mut) {
+            Some(list) if !list.contains(&p) => list.push(p),
+            Some(_) => {}
+            None => {
+                if let Some(m) = component.as_object_mut() {
+                    m.insert("properties".into(), json!([p]));
+                }
+            }
+        }
+    }
+
     fn found(&mut self, bom_ref: &str, found: Value) {
         let component = match self
             .components
@@ -969,6 +998,12 @@ mod tests {
             let full = b.finish("00000000-0000-4000-8000-000000000002", "2026-12-04T00:00:00Z");
             assert_refs_resolve(&full);
             assert!(std::fs::write(path, full.to_string()).is_ok());
+            // The same, as `--cbom-spec 1.7` writes it.
+            if let Ok(path) = std::env::var("CLARYPT_CBOM17_SAMPLE") {
+                let mut v17 = full;
+                clarypt_core::cyclonedx::upgrade_to_1_7(&mut v17);
+                assert!(std::fs::write(path, v17.to_string()).is_ok());
+            }
         }
     }
 

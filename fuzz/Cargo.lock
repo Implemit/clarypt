@@ -325,6 +325,7 @@ name = "clarypt-core"
 version = "0.2.0"
 dependencies = [
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -348,6 +349,7 @@ dependencies = [
  "clarypt-core",
  "clarypt-egress",
  "clarypt-tls",
+ "ipnet",
  "quick-xml",
  "russh",
  "serde",

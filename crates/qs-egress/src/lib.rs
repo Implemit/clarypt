@@ -50,6 +50,8 @@ pub enum EgressError {
     Connect(#[source] std::io::Error),
     #[error("HTTP error: {0}")]
     Http(#[from] reqwest::Error),
+    #[error("writing the download failed: {0}")]
+    Write(#[source] std::io::Error),
 }
 
 impl EgressError {
@@ -322,6 +324,76 @@ impl HttpClient {
             .header(reqwest::header::CONTENT_TYPE, "application/x-www-form-urlencoded")
             .body(body);
         self.read(req.send().await?).await
+    }
+
+    /// Send a request with any method, headers and body, with the same checks
+    /// and body limit as [`HttpClient::fetch`].
+    pub async fn send(
+        &self,
+        method: reqwest::Method,
+        url: &str,
+        headers: &[(&'static str, &str)],
+        body: Option<Vec<u8>>,
+    ) -> Result<Response, EgressError> {
+        let url = Url::parse(url).map_err(|_| EgressError::NoHost)?;
+        check_url(&self.policy, &url)?;
+        let mut req = self.inner.request(method, url);
+        for (name, value) in headers {
+            req = req.header(*name, *value);
+        }
+        if let Some(b) = body {
+            req = req.body(b);
+        }
+        self.read(req.send().await?).await
+    }
+
+    /// GET a URL and write a successful body to `file`, at most `cap` bytes.
+    /// Any other status comes back with its body read as by [`HttpClient::fetch`]
+    /// and nothing written. Returns the response (empty body on success) and
+    /// the bytes written. The policy's request timeout covers the whole download.
+    pub async fn download(
+        &self,
+        url: &str,
+        headers: &[(&'static str, &str)],
+        file: &std::path::Path,
+        cap: u64,
+    ) -> Result<(Response, u64), EgressError> {
+        use tokio::io::AsyncWriteExt;
+        let url = Url::parse(url).map_err(|_| EgressError::NoHost)?;
+        check_url(&self.policy, &url)?;
+        let mut req = self.inner.get(url);
+        for (name, value) in headers {
+            req = req.header(*name, *value);
+        }
+        let mut resp = req.send().await?;
+        if !resp.status().is_success() {
+            return Ok((self.read(resp).await?, 0));
+        }
+        let mut out = tokio::fs::File::create(file).await.map_err(EgressError::Write)?;
+        let mut written: u64 = 0;
+        while let Some(chunk) = resp.chunk().await? {
+            written += chunk.len() as u64;
+            if written > cap {
+                return Err(EgressError::BodyTooLarge(
+                    usize::try_from(cap).unwrap_or(usize::MAX),
+                ));
+            }
+            out.write_all(&chunk).await.map_err(EgressError::Write)?;
+        }
+        out.flush().await.map_err(EgressError::Write)?;
+        let headers = resp.headers().clone();
+        Ok((
+            Response {
+                status: resp.status(),
+                content_type: headers
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned),
+                headers,
+                body: Vec::new(),
+            },
+            written,
+        ))
     }
 
     async fn read(&self, mut resp: reqwest::Response) -> Result<Response, EgressError> {

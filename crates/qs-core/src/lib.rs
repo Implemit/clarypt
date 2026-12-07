@@ -7,8 +7,10 @@
 
 pub mod agent;
 pub mod algorithm;
+pub mod cyclonedx;
 pub mod evidence;
 pub mod finding;
+pub mod framework;
 pub mod score;
 pub mod ssh;
 pub mod suite;

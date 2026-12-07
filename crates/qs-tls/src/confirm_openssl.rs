@@ -13,7 +13,7 @@
 use std::pin::Pin;
 use std::time::{Duration, Instant};
 
-use clarypt_core::{NamedGroup, TlsVersion};
+use clarypt_core::TlsVersion;
 use openssl::ssl::{Ssl, SslContext, SslMethod, SslVerifyMode, SslVersion};
 use tokio::io::AsyncWriteExt;
 use tokio_openssl::SslStream;
@@ -22,20 +22,7 @@ use crate::confirm::{ConfirmError, Confirmation};
 use crate::enumerate::Target;
 use crate::starttls::upgrade;
 
-/// OpenSSL's name for a group, where it has one.
-fn openssl_name(code: u16) -> Option<&'static str> {
-    let g = NamedGroup::by_code(code)?;
-    Some(match g.name {
-        "x25519" => "X25519",
-        "x448" => "X448",
-        "secp256r1" => "P-256",
-        "secp384r1" => "P-384",
-        "secp521r1" => "P-521",
-        // Pre-standard drafts were never in OpenSSL.
-        "X25519Kyber768Draft00" | "SecP256r1Kyber768Draft00" => return None,
-        other => other,
-    })
-}
+use crate::confirm::openssl_name;
 
 fn context(group: &str) -> Result<SslContext, openssl::error::ErrorStack> {
     let mut b = SslContext::builder(SslMethod::tls_client())?;
@@ -118,5 +105,6 @@ mod tests {
         assert!(confirmable_openssl(0x0100)); // ffdhe2048
         assert!(confirmable_openssl(0x0017)); // P-256
         assert!(!confirmable_openssl(0x6399)); // draft Kyber
+        assert!(!confirmable_openssl(0x0015)); // secp224r1: TLS 1.2 only in OpenSSL
     }
 }

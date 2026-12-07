@@ -16,7 +16,12 @@
 /fuzz/coverage
 /web/node_modules
 /web/dist
+/web/dist-site
+/web/dist-site-ssr
 /web/test-results
 /web/playwright-report
 /web/tsconfig.tsbuildinfo
 /web/reports
+
+# Self-hosted agent release files
+deploy/self-host/downloads/

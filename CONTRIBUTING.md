@@ -8,7 +8,7 @@ Bug reports, test cases and pull requests are welcome.
   approach.
 - Security issues go to security@implemit.com, not to issues. See SECURITY.md.
 - Pull requests need a signed contributor licence agreement with Implemit Pty Ltd.
-  The CLA bot asks you to sign on your first pull request.
+  We send it to you before we merge your first pull request.
 
 ## Rules for code
 

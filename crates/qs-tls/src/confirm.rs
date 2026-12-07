@@ -67,6 +67,24 @@ pub enum ConfirmError {
     Openssl(String),
 }
 
+/// OpenSSL's name for a group, where it has one. The OpenSSL engine (the
+/// `openssl` feature, OpenSSL 3.5 or later) can try exactly these groups.
+pub fn openssl_name(code: u16) -> Option<&'static str> {
+    let g = clarypt_core::NamedGroup::by_code(code)?;
+    Some(match g.name {
+        "x25519" => "X25519",
+        "x448" => "X448",
+        "secp256r1" => "P-256",
+        "secp384r1" => "P-384",
+        "secp521r1" => "P-521",
+        // Pre-standard drafts were never in OpenSSL. OpenSSL allows
+        // secp224r1 and secp192r1 only up to TLS 1.2, and this engine runs
+        // TLS 1.3, so it could never complete them.
+        "X25519Kyber768Draft00" | "SecP256r1Kyber768Draft00" | "secp224r1" | "secp192r1" => return None,
+        other => other,
+    })
+}
+
 /// Groups this module can complete.
 pub fn confirmable(group: u16) -> bool {
     kx_group(group).is_some()

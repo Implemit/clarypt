@@ -26,7 +26,7 @@ fn found(dir: &Path) -> Vec<(String, String)> {
         .iter()
         .map(|u| {
             let file = u.path.rsplit('/').next().unwrap_or_default().to_owned();
-            (file, u.algorithm.to_owned())
+            (file, u.algorithm.to_string())
         })
         .collect()
 }

@@ -27,6 +27,15 @@ pub const PATH_REPORT: &str = "/v1/agent/report";
 pub const PATH_PROBE: &str = "/v1/agent/probe";
 /// The signed path an agent calls when it has tried every endpoint on its list.
 pub const PATH_SWEEP_DONE: &str = "/v1/agent/sweep-done";
+/// The signed path an agent sends the projects of a GitLab in its network to.
+pub const PATH_CODE_SYNC: &str = "/v1/agent/code/sync";
+/// The signed path an agent sends one project's scan result to.
+pub const PATH_CODE_RESULT: &str = "/v1/agent/code/result";
+/// The signed path an agent gives its next public key at. The key is used
+/// from the first request signed with it.
+pub const PATH_KEY: &str = "/v1/agent/key";
+/// The signed path an agent calls when it is removed from its machine.
+pub const PATH_LEAVE: &str = "/v1/agent/leave";
 
 const DOMAIN: &str = "clarypt-agent-request-v1";
 
@@ -79,6 +88,20 @@ pub struct HeartbeatResponse {
     /// The internal network to probe now, when a sweep is due.
     #[serde(default)]
     pub sweep: Option<Sweep>,
+    /// The server wants the GitLab the agent reads listed again, when it
+    /// reads one.
+    #[serde(default)]
+    pub code_due: bool,
+    /// The agent's key is old: make a new one and send it to [`PATH_KEY`].
+    #[serde(default)]
+    pub rotate_key: bool,
+}
+
+/// The agent's next public key: 32 bytes, base64url without padding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyRequest {
+    pub public_key: String,
 }
 
 /// Addresses, ranges and names inside the agent's network, and the ports to
@@ -107,6 +130,69 @@ pub struct SweepDone {
 pub struct ReportResponse {
     /// Cryptographic entries kept from the report.
     pub entries: usize,
+}
+
+/// One project of a GitLab inside the agent's network.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodeRepo {
+    /// GitLab's project id.
+    pub id: i64,
+    pub full_name: String,
+    pub default_branch: Option<String>,
+    pub private: bool,
+    pub archived: bool,
+    pub size_kb: i64,
+    /// The commit the default branch points at, when it was read.
+    pub head: Option<String>,
+}
+
+/// What the agent's GitLab lists. The token stays with the agent.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CodeSync {
+    /// `https://host[:port]`.
+    pub base_url: String,
+    /// The user the token belongs to.
+    pub account: Option<String>,
+    /// False when the list was cut short.
+    pub complete: bool,
+    pub repos: Vec<CodeRepo>,
+    /// Why GitLab could not be read. The list is empty then.
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CodeSyncResponse {
+    /// Project ids to download and scan now, at the head sent.
+    pub scan: Vec<i64>,
+}
+
+/// One project's scan.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CodeResult {
+    pub base_url: String,
+    /// GitLab's project id.
+    pub id: i64,
+    /// The commit scanned.
+    pub sha: String,
+    pub outcome: CodeOutcome,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CodeOutcome {
+    Done {
+        /// The code scanner's result, paths relative to the project.
+        scan: serde_json::Value,
+        /// Files left out of the archive for size, and entries that were not
+        /// plain files.
+        too_large: u64,
+        skipped: u64,
+        /// A cap was reached unpacking the archive.
+        limit_reached: bool,
+    },
+    Failed {
+        message: String,
+    },
 }
 
 #[cfg(test)]

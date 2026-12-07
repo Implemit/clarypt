@@ -11,40 +11,43 @@
 //! where it is used, and whether that version offers post-quantum algorithms.
 
 mod deps;
+mod findings;
 mod names;
 mod rules;
 mod walk;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use clarypt_net::cbom::Bom;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub use clarypt_net::cbom::rfc3339;
-pub use deps::{Dependency, Ecosystem, LIBRARIES, Library, Offers, PqState, Provenance, Scope};
+pub use deps::{Dependency, Ecosystem, Fix, LIBRARIES, Library, Offers, PqState, Provenance, Scope};
+pub use findings::findings;
 pub use names::{Alg, Context};
 pub use rules::{Rules, RulesError};
 pub use walk::{Limits, display_path};
 
 /// One call to an algorithm, at one place in the code.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Use {
-    pub algorithm: &'static str,
-    pub primitive: &'static str,
+    pub algorithm: Cow<'static, str>,
+    pub primitive: Cow<'static, str>,
     /// NIST quantum security level; 0 for algorithms to replace.
     pub level: u8,
     /// Where, as `path:line` under the root as given (home folders as `~`).
     pub path: String,
     pub line: usize,
-    pub language: &'static str,
+    pub language: Cow<'static, str>,
     /// The rule that matched, such as `java-signature`.
     pub rule: String,
 }
 
 /// A private key in a source file or a key file beside the code.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyInCode {
     pub path: String,
     pub line: usize,
@@ -65,7 +68,7 @@ impl KeyInCode {
 }
 
 /// What was looked at, so a short list is not read as clean code.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Coverage {
     pub roots: Vec<String>,
     pub missing_roots: Vec<String>,
@@ -75,19 +78,41 @@ pub struct Coverage {
     pub too_large: u64,
     pub unreadable: u64,
     /// Source files parsed, by language.
-    pub languages: BTreeMap<&'static str, u64>,
+    pub languages: BTreeMap<Cow<'static, str>, u64>,
     /// Lock files and manifests read.
     pub manifests_read: u64,
     pub limit_reached: bool,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CodeScan {
     pub uses: Vec<Use>,
     pub keys: Vec<KeyInCode>,
     /// Known cryptography libraries in lock files and manifests.
     pub dependencies: Vec<Dependency>,
     pub coverage: Coverage,
+}
+
+impl CodeScan {
+    /// Show every path relative to `root`, as scanned: for a copy of a
+    /// repository in a temporary folder, `src/a.py` instead of the folder.
+    pub fn strip_root(&mut self, root: &Path) {
+        let shown = display_path(root);
+        let prefix = format!("{}/", shown.trim_end_matches('/'));
+        let strip = |p: &mut String| {
+            if let Some(rest) = p.strip_prefix(&prefix) {
+                *p = rest.to_owned();
+            }
+        };
+        self.uses.iter_mut().for_each(|u| strip(&mut u.path));
+        self.keys.iter_mut().for_each(|k| strip(&mut k.path));
+        self.dependencies.iter_mut().for_each(|d| strip(&mut d.path));
+        for r in &mut self.coverage.roots {
+            if *r == shown {
+                ".".clone_into(r);
+            }
+        }
+    }
 }
 
 /// Scan folders of code with the built-in rule packs.
@@ -100,7 +125,7 @@ pub fn scan(roots: &[&Path], limits: &Limits) -> Result<CodeScan, RulesError> {
 /// with every place it is used in `evidence.occurrences`.
 pub fn add_to(bom: &mut Bom, scan: &CodeScan) {
     for u in &scan.uses {
-        let r = bom.algorithm(u.algorithm, u.primitive, u.level, None);
+        let r = bom.algorithm(&u.algorithm, &u.primitive, u.level, None);
         bom.occurrence_at(&r, &u.path, u.line, &u.rule);
     }
     for k in &scan.keys {
@@ -137,10 +162,10 @@ fn library(d: &Dependency) -> Value {
         p("clarypt:dependency-scope", d.scope.as_str()),
         p("clarypt:provenance", d.provenance.as_str()),
         p("clarypt:pqc", d.state.as_str()),
-        p("clarypt:pqc-note", d.note),
-        p("clarypt:pqc-source", d.source),
+        p("clarypt:pqc-note", &d.note),
+        p("clarypt:pqc-source", &d.source),
     ];
-    if let Some(from) = d.pq_from {
+    if let Some(from) = d.pq_from.as_deref() {
         props.push(p("clarypt:pqc-from", from));
     }
     let mut place = json!({ "location": d.path });

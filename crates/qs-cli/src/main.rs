@@ -24,7 +24,14 @@ use serde::Serialize;
 struct Cli {
     #[command(subcommand)]
     command: Command,
+    /// CycloneDX version of --cbom files: 1.6 or 1.7.
+    #[arg(long, global = true, value_name = "VERSION", default_value = "1.6",
+          value_parser = clap::builder::PossibleValuesParser::new(clarypt_core::cyclonedx::SPEC_VERSIONS))]
+    cbom_spec: String,
 }
+
+/// Set once from --cbom-spec: write CBOMs as CycloneDX 1.7.
+static CBOM_1_7: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
 #[derive(Subcommand, Debug)]
 enum Command {
@@ -46,6 +53,19 @@ enum Command {
     /// JavaScript and TypeScript, and cryptography libraries in lock files and
     /// manifests. Files are read, never built or run.
     Code(CodeArgs),
+    /// List which TLS groups and SSH key exchange methods this scanner can
+    /// confirm, and what it does not assess.
+    Capabilities(CapabilitiesArgs),
+}
+
+#[derive(clap::Args, Debug)]
+struct CapabilitiesArgs {
+    /// Print the result as JSON.
+    #[arg(long, conflicts_with = "markdown")]
+    json: bool,
+    /// Print the Markdown page kept in docs/scanner-capabilities.md.
+    #[arg(long)]
+    markdown: bool,
 }
 
 #[derive(clap::Args, Debug)]
@@ -56,7 +76,7 @@ struct CodeArgs {
     /// Print the result as JSON.
     #[arg(long)]
     json: bool,
-    /// Write a CycloneDX 1.6 CBOM to this file. Use - for standard output.
+    /// Write a CycloneDX CBOM to this file (1.6, or see --cbom-spec). Use - for standard output.
     #[arg(long, value_name = "FILE")]
     cbom: Option<std::path::PathBuf>,
     /// Exit 1 when the code uses an algorithm to replace, holds a private key,
@@ -72,7 +92,7 @@ struct IkeArgs {
     /// Print the result as JSON.
     #[arg(long)]
     json: bool,
-    /// Write a CycloneDX 1.6 CBOM to this file. Use - for standard output.
+    /// Write a CycloneDX CBOM to this file (1.6, or see --cbom-spec). Use - for standard output.
     #[arg(long, value_name = "FILE")]
     cbom: Option<std::path::PathBuf>,
     /// Exit with code 1 when a fix-now finding is at or above this level.
@@ -90,7 +110,7 @@ struct SamlArgs {
     /// Print the result as JSON.
     #[arg(long)]
     json: bool,
-    /// Write a CycloneDX 1.6 CBOM to this file. Use - for standard output.
+    /// Write a CycloneDX CBOM to this file (1.6, or see --cbom-spec). Use - for standard output.
     #[arg(long, value_name = "FILE")]
     cbom: Option<std::path::PathBuf>,
     /// Exit with code 1 when a fix-now finding is at or above this level.
@@ -109,7 +129,7 @@ struct OidcArgs {
     /// Print the result as JSON.
     #[arg(long)]
     json: bool,
-    /// Write a CycloneDX 1.6 CBOM to this file. Use - for standard output.
+    /// Write a CycloneDX CBOM to this file (1.6, or see --cbom-spec). Use - for standard output.
     #[arg(long, value_name = "FILE")]
     cbom: Option<std::path::PathBuf>,
     /// Exit with code 1 when a fix-now finding is at or above this level.
@@ -124,7 +144,7 @@ struct DomainArgs {
     /// Print the result as JSON.
     #[arg(long)]
     json: bool,
-    /// Write a CycloneDX 1.6 CBOM to this file. Use - for standard output.
+    /// Write a CycloneDX CBOM to this file (1.6, or see --cbom-spec). Use - for standard output.
     #[arg(long, value_name = "FILE")]
     cbom: Option<std::path::PathBuf>,
     /// Exit with code 1 when a fix-now finding is at or above this level.
@@ -178,7 +198,7 @@ struct ScanArgs {
     /// Print the full result as JSON.
     #[arg(long)]
     json: bool,
-    /// Write a CycloneDX 1.6 CBOM to this file. Use - for standard output.
+    /// Write a CycloneDX CBOM to this file (1.6, or see --cbom-spec). Use - for standard output.
     #[arg(long, value_name = "FILE")]
     cbom: Option<std::path::PathBuf>,
     /// Exit with code 1 when a fix-now finding is at or above this level.
@@ -253,6 +273,7 @@ struct Output<'a> {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    let _ = CBOM_1_7.set(cli.cbom_spec == "1.7");
     let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(rt) => rt,
         Err(e) => {
@@ -269,7 +290,29 @@ fn main() -> ExitCode {
         Command::Saml(args) => rt.block_on(saml(args)),
         Command::Ike(args) => rt.block_on(ike(args)),
         Command::Code(args) => code(&args),
+        Command::Capabilities(args) => capabilities(&args),
     }
+}
+
+fn capabilities(args: &CapabilitiesArgs) -> ExitCode {
+    if args.json {
+        return if print_json(&clarypt_net::capability::matrix()) {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::from(2)
+        };
+    }
+    print!("{}", clarypt_net::capability::markdown());
+    if !args.markdown {
+        if cfg!(feature = "openssl") {
+            println!("\nThis build has the OpenSSL engine.");
+        } else {
+            println!(
+                "\nThis build has no OpenSSL engine: groups only OpenSSL completes report \"selected, not confirmed\"."
+            );
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 fn code(args: &CodeArgs) -> ExitCode {
@@ -323,7 +366,7 @@ fn print_code(scan: &clarypt_code::CodeScan) {
     const SHOWN: usize = 5;
     let mut by_alg: BTreeMap<(bool, &str), Vec<&clarypt_code::Use>> = BTreeMap::new();
     for u in &scan.uses {
-        by_alg.entry((u.level > 0, u.algorithm)).or_default().push(u);
+        by_alg.entry((u.level > 0, &u.algorithm)).or_default().push(u);
     }
     if by_alg.is_empty() {
         println!("No calls to algorithms to replace or post-quantum algorithms found.");
@@ -349,7 +392,7 @@ fn print_code(scan: &clarypt_code::CodeScan) {
         println!("Cryptography libraries  {}", scan.dependencies.len());
         for d in &scan.dependencies {
             let version = d.version.as_deref().unwrap_or("version not pinned");
-            let state = match (d.state, d.pq_from) {
+            let state = match (d.state, d.pq_from.as_deref()) {
                 (clarypt_code::PqState::Ready, _) => "post-quantum".to_owned(),
                 (clarypt_code::PqState::Upgrade, Some(from)) => format!("post-quantum from {from}"),
                 (clarypt_code::PqState::Unknown, Some(from)) => {
@@ -1279,8 +1322,16 @@ fn write_cbom(path: Option<&std::path::Path>, assessed: bool, bom: impl FnOnce(&
     true
 }
 
+/// Writes a CBOM, as CycloneDX 1.7 when --cbom-spec 1.7 was given.
 fn write_json(path: &std::path::Path, bom: &serde_json::Value) -> std::io::Result<()> {
-    let text = serde_json::to_string_pretty(bom).map_err(std::io::Error::other)?;
+    let text = if CBOM_1_7.get().copied().unwrap_or(false) {
+        let mut v = bom.clone();
+        clarypt_core::cyclonedx::upgrade_to_1_7(&mut v);
+        serde_json::to_string_pretty(&v)
+    } else {
+        serde_json::to_string_pretty(bom)
+    }
+    .map_err(std::io::Error::other)?;
     if path.as_os_str() == "-" {
         println!("{text}");
         Ok(())

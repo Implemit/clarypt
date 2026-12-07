@@ -5,6 +5,7 @@
 //! Every connection goes through `qs-egress`, and every parser of server
 //! bytes has hard size limits and a fuzz target.
 
+pub mod capability;
 pub mod cbom;
 pub mod discover;
 pub mod dnssec;

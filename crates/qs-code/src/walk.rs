@@ -1,6 +1,7 @@
 //! Walking folders of code: `.gitignore` honoured, hidden folders, symbolic
 //! links and dependency folders passed over, size and count limits kept.
 
+use std::borrow::Cow;
 use std::path::Path;
 
 use ast_grep_core::Language;
@@ -190,22 +191,22 @@ pub(crate) fn scan(rules: &Rules, roots: &[&Path], limits: &Limits) -> CodeScan 
             }
             let Some(lang) = lang else { continue };
             let language = language_name(lang);
-            *out.coverage.languages.entry(language).or_default() += 1;
+            *out.coverage.languages.entry(Cow::Borrowed(language)).or_default() += 1;
             for hit in rules.matches(lang, &text) {
                 out.uses.push(Use {
-                    algorithm: hit.alg.name,
-                    primitive: hit.alg.primitive,
+                    algorithm: Cow::Borrowed(hit.alg.name),
+                    primitive: Cow::Borrowed(hit.alg.primitive),
                     level: hit.alg.level,
                     path: shown_path.clone(),
                     line: hit.line,
-                    language,
+                    language: Cow::Borrowed(language),
                     rule: hit.rule,
                 });
             }
         }
     }
     out.uses
-        .sort_by(|a, b| (&a.path, a.line, a.algorithm).cmp(&(&b.path, b.line, b.algorithm)));
+        .sort_by(|a, b| (&a.path, a.line, &a.algorithm).cmp(&(&b.path, b.line, &b.algorithm)));
     out.uses.dedup();
     out.keys.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
     out.dependencies

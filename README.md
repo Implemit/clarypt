@@ -25,7 +25,7 @@ the server says it supports.
 - **STARTTLS:** SMTP, IMAP, POP3, FTP, LDAP, PostgreSQL, MySQL and RDP (`--starttls rdp` runs the X.224 negotiation first).
 - **SSH:** key exchange, host keys, ciphers and MACs, and strict key exchange
   (Terrapin).
-- **CBOM:** `--cbom file.json` writes a CycloneDX 1.6 cryptographic bill of materials. It works with `scan`, `ike`, `dnssec`, `oidc` and `saml`. Nothing is written when nothing was assessed.
+- **CBOM:** `--cbom file.json` writes a CycloneDX 1.6 cryptographic bill of materials; add `--cbom-spec 1.7` for CycloneDX 1.7. It works with `scan`, `code`, `ike`, `dnssec`, `oidc` and `saml`. Nothing is written when nothing was assessed.
 - **Discover:** `clarypt discover` lists a domain's TLS endpoints from DNS (A, MX, SRV)
   and Certificate Transparency. It connects to nothing.
 - **Mail:** `clarypt mail` checks how other mail servers must deliver to a domain:
@@ -121,6 +121,9 @@ A post-quantum group shows as "completed" only after a full handshake that offer
 that one group. clarypt uses rustls for this, and OpenSSL for groups rustls does not
 have (built with `--features openssl`). A group neither engine can finish shows as
 "selected, not confirmed", never as a pass.
+[docs/scanner-capabilities.md](docs/scanner-capabilities.md) lists every group and SSH
+key exchange method with the engine that can finish it, and what clarypt does not test.
+Run `clarypt capabilities` for the same list.
 
 Some findings are marked "track only": there is no fix yet, for example because public
 certificate authorities do not issue ML-DSA certificates. They do not fail a scan.

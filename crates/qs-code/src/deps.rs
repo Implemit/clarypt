@@ -3,13 +3,16 @@
 //! algorithms. Only libraries in [`LIBRARIES`] are reported; files are parsed,
 //! never run, and no package manager is called.
 
+use std::borrow::Cow;
+use std::fmt::Write as _;
+
 use quick_xml::Reader;
 use quick_xml::events::Event;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Package ecosystems, named as in package URLs (purl).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Ecosystem {
     Npm,
@@ -34,7 +37,7 @@ impl Ecosystem {
 }
 
 /// Where a library is used.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Scope {
     /// Shipped with the application.
@@ -78,7 +81,7 @@ impl PqState {
 }
 
 /// How firm the version is (plan §0.5: source reference, then resolved).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Provenance {
     /// A lock file: the version that is installed.
@@ -99,7 +102,7 @@ pub enum Offers {
 }
 
 /// The state of the version found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PqState {
     /// This version offers post-quantum algorithms.
@@ -255,7 +258,7 @@ pub const LIBRARIES: &[Library] = &[
 ];
 
 /// A known cryptography library found in a manifest or lock file.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Dependency {
     pub ecosystem: Ecosystem,
     pub name: String,
@@ -264,11 +267,13 @@ pub struct Dependency {
     pub provenance: Provenance,
     pub state: PqState,
     /// The first version with post-quantum algorithms, when there is one.
-    pub pq_from: Option<&'static str>,
-    pub note: &'static str,
-    pub source: &'static str,
+    pub pq_from: Option<Cow<'static, str>>,
+    pub note: Cow<'static, str>,
+    pub source: Cow<'static, str>,
     pub path: String,
     pub line: Option<usize>,
+    /// How to move to the first post-quantum version, when that is clear.
+    pub fix: Option<Fix>,
 }
 
 impl Dependency {
@@ -429,22 +434,26 @@ pub(crate) fn read(kind: Manifest, text: &str, path: &str) -> Vec<Dependency> {
                 name: lib.name.to_owned(),
                 state: state(lib, e.version.as_deref()),
                 pq_from: match lib.offers {
-                    Offers::From(v) => Some(v),
+                    Offers::From(v) => Some(Cow::Borrowed(v)),
                     _ => None,
                 },
                 version: e.version,
                 scope: e.scope,
                 provenance: kind.provenance(),
-                note: lib.note,
-                source: lib.source,
+                note: Cow::Borrowed(lib.note),
+                source: Cow::Borrowed(lib.source),
                 path: path.to_owned(),
                 line: match e.line {
                     Line::At(n) => Some(n),
                     Line::Find(needle) => line_of(text, &needle),
                 },
+                fix: None,
             })
         })
         .collect();
+    for d in &mut out {
+        d.fix = fix(kind, text, d);
+    }
     out.sort_by(|a, b| (&a.name, &a.version, a.scope).cmp(&(&b.name, &b.version, b.scope)));
     out.dedup_by(|a, b| a.name == b.name && a.version == b.version && a.scope == b.scope);
     out
@@ -840,6 +849,127 @@ fn csproj(text: &str) -> Vec<Entry> {
     out
 }
 
+/// A deterministic change that moves a library to its first post-quantum
+/// version. Never applied by Clarypt: shown to copy or download.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Fix {
+    /// Change one line of the file that declares the library.
+    Edit {
+        line: usize,
+        before: Vec<String>,
+        old: String,
+        new: String,
+        after: Vec<String>,
+    },
+    /// Run this beside the lock file.
+    Command { command: String },
+}
+
+/// Lines of context around an edit, as `diff -u` gives.
+const CONTEXT: usize = 3;
+/// How far below the entry's line its version may sit (Maven's `<version>`).
+const VERSION_REACH: usize = 8;
+
+/// Where `version` sits in `line` as a whole version, once only.
+fn version_at(line: &str, version: &str) -> Option<usize> {
+    let boundary = |c: Option<char>| !c.is_some_and(|c| c.is_ascii_digit() || c == '.');
+    let found: Vec<usize> = line
+        .match_indices(version)
+        .map(|(i, _)| i)
+        .filter(|&i| {
+            boundary(line[..i].chars().next_back()) && boundary(line[i + version.len()..].chars().next())
+        })
+        .collect();
+    match found.as_slice() {
+        [one] => Some(*one),
+        _ => None,
+    }
+}
+
+fn edit_fix(kind: Manifest, text: &str, line: usize, version: &str, from: &str) -> Option<Fix> {
+    if text.contains('\r') || line == 0 {
+        return None;
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    let reach = if kind == Manifest::Pom { VERSION_REACH } else { 0 };
+    let (at, col) = (line - 1..=(line - 1 + reach).min(lines.len().checked_sub(1)?))
+        .filter(|&n| kind != Manifest::Pom || lines[n].contains("<version>"))
+        .find_map(|n| version_at(lines[n], version).map(|c| (n, c)))?;
+    // A hunk that reaches a last line without a newline needs a marker; leave those to people.
+    if at + 1 + CONTEXT >= lines.len() && !text.ends_with('\n') {
+        return None;
+    }
+    let old = lines[at];
+    let new = format!("{}{from}{}", &old[..col], &old[col + version.len()..]);
+    Some(Fix::Edit {
+        line: at + 1,
+        before: lines[at.saturating_sub(CONTEXT)..at]
+            .iter()
+            .map(|l| (*l).to_owned())
+            .collect(),
+        old: old.to_owned(),
+        new,
+        after: lines[at + 1..(at + 1 + CONTEXT).min(lines.len())]
+            .iter()
+            .map(|l| (*l).to_owned())
+            .collect(),
+    })
+}
+
+fn command_fix(kind: Manifest, name: &str, from: &str) -> Option<Fix> {
+    let command = match kind {
+        Manifest::CargoLock => format!("cargo update -p {name} --precise {from}"),
+        Manifest::PackageLock => format!("npm install {name}@^{from}"),
+        Manifest::PoetryLock => format!("poetry add \"{name}>={from}\""),
+        Manifest::UvLock => format!("uv add \"{name}>={from}\""),
+        Manifest::NugetLock => format!("dotnet add package {name} --version {from}"),
+        _ => return None,
+    };
+    Some(Fix::Command { command })
+}
+
+fn fix(kind: Manifest, text: &str, d: &Dependency) -> Option<Fix> {
+    if d.state != PqState::Upgrade {
+        return None;
+    }
+    let (from, version) = (d.pq_from.as_deref()?, d.version.as_deref()?);
+    match kind.provenance() {
+        Provenance::Declared => edit_fix(kind, text, d.line?, version, from),
+        _ => command_fix(kind, &d.name, from),
+    }
+}
+
+impl Dependency {
+    /// The fix as a patch `git apply` takes, for an edit.
+    pub fn patch(&self) -> Option<String> {
+        let Some(Fix::Edit {
+            line,
+            before,
+            old,
+            new,
+            after,
+        }) = &self.fix
+        else {
+            return None;
+        };
+        let start = line - before.len();
+        let len = before.len() + 1 + after.len();
+        let mut out = format!(
+            "--- a/{p}\n+++ b/{p}\n@@ -{start},{len} +{start},{len} @@\n",
+            p = self.path
+        );
+        for l in before {
+            let _ = writeln!(out, " {l}");
+        }
+        let _ = writeln!(out, "-{old}\n+{new}");
+        for l in after {
+            let _ = writeln!(out, " {l}");
+        }
+        Some(out)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -872,11 +1002,93 @@ mod tests {
             provenance: Provenance::Resolved,
             state: PqState::Ready,
             pq_from: None,
-            note: "",
-            source: "",
+            note: "".into(),
+            source: "".into(),
             path: String::new(),
             line: None,
+            fix: None,
         };
         assert_eq!(d.purl(), "pkg:npm/%40noble/post-quantum@0.5.2");
+    }
+
+    fn one(kind: Manifest, text: &str, path: &str, name: &str) -> Dependency {
+        read(kind, text, path)
+            .into_iter()
+            .find(|d| d.name == name)
+            .unwrap_or_else(|| panic!("{name} not read"))
+    }
+
+    #[test]
+    fn upgrades_in_declared_files_become_one_line_patches() {
+        let req = "flask==3.0.0\ncryptography==46.0.1\nrequests==2.32.0\n";
+        let d = one(
+            Manifest::Requirements,
+            req,
+            "api/requirements.txt",
+            "cryptography",
+        );
+        assert_eq!(
+            d.patch().as_deref(),
+            Some(
+                "--- a/api/requirements.txt\n+++ b/api/requirements.txt\n@@ -1,3 +1,3 @@\n flask==3.0.0\n\
+                 -cryptography==46.0.1\n+cryptography==49.0.0\n requests==2.32.0\n"
+            )
+        );
+
+        let go = "module example.com/app\n\ngo 1.21.5\n\nrequire (\n\tgolang.org/x/net v0.20.0\n)\n";
+        let d = one(Manifest::GoMod, go, "go.mod", "go");
+        let Some(Fix::Edit { new, .. }) = &d.fix else {
+            panic!("{d:?}")
+        };
+        assert_eq!(new, "go 1.24");
+
+        let pom = "<project>\n  <dependencies>\n    <dependency>\n      <groupId>org.bouncycastle</groupId>\n\
+                   <artifactId>bcprov-jdk18on</artifactId>\n      <version>1.78.1</version>\n    </dependency>\n\
+                   </dependencies>\n</project>\n";
+        let d = one(Manifest::Pom, pom, "pom.xml", "org.bouncycastle:bcprov-jdk18on");
+        let Some(Fix::Edit { line, new, .. }) = &d.fix else {
+            panic!("{d:?}")
+        };
+        assert_eq!((*line, new.trim()), (6, "<version>1.79</version>"));
+
+        let csproj = "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup>\n    <TargetFramework>net8.0</TargetFramework>\n\
+                      </PropertyGroup>\n  <ItemGroup>\n    <PackageReference Include=\"BouncyCastle.Cryptography\" Version=\"2.4.0\" />\n\
+                      </ItemGroup>\n</Project>\n";
+        let d = one(Manifest::CsProj, csproj, "app.csproj", ".net");
+        let Some(Fix::Edit { new, .. }) = &d.fix else {
+            panic!("{d:?}")
+        };
+        assert_eq!(new.trim(), "<TargetFramework>net10.0</TargetFramework>");
+    }
+
+    #[test]
+    fn lock_files_get_a_command_and_unclear_lines_get_nothing() {
+        let lock = "[[package]]\nname = \"rustls\"\nversion = \"0.21.12\"\n";
+        let d = one(Manifest::CargoLock, lock, "Cargo.lock", "rustls");
+        assert_eq!(
+            d.fix,
+            Some(Fix::Command {
+                command: "cargo update -p rustls --precise 0.23.22".into()
+            })
+        );
+        assert_eq!(d.patch(), None);
+        // The version twice on one line, a property, or no final newline: no patch.
+        assert_eq!(
+            edit_fix(Manifest::Requirements, "a==1.0 b==1.0\n", 1, "1.0", "2.0"),
+            None
+        );
+        assert_eq!(edit_fix(Manifest::Requirements, "x==1.0", 1, "1.0", "2.0"), None);
+        assert_eq!(
+            edit_fix(Manifest::Requirements, "x==11.0\n", 1, "1.0", "2.0"),
+            None
+        );
+        // Ready versions need nothing.
+        let d = one(
+            Manifest::Requirements,
+            "cryptography==49.1.0\n",
+            "requirements.txt",
+            "cryptography",
+        );
+        assert_eq!(d.fix, None);
     }
 }
