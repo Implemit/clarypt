@@ -297,7 +297,14 @@ pub fn parse_datetime(s: &str) -> Option<i64> {
     let hh: i64 = c.next()?.parse().ok()?;
     let mm: i64 = c.next()?.parse().ok()?;
     let ss: i64 = c.next()?.split('.').next()?.parse().ok()?;
-    if !(1..=12).contains(&m) || !(1..=31).contains(&day) || hh > 23 || mm > 59 || ss > 60 {
+    // Four-digit years only, so the arithmetic below cannot overflow on hostile input.
+    if !(0..=9999).contains(&y)
+        || !(1..=12).contains(&m)
+        || !(1..=31).contains(&day)
+        || hh > 23
+        || mm > 59
+        || ss > 60
+    {
         return None;
     }
     let off = match offset {
@@ -305,7 +312,11 @@ pub fn parse_datetime(s: &str) -> Option<i64> {
         o => {
             let sign = if o.starts_with('-') { -1 } else { 1 };
             let (oh, om) = o[1..].split_once(':')?;
-            sign * (oh.parse::<i64>().ok()? * 3600 + om.parse::<i64>().ok()? * 60)
+            let (oh, om) = (oh.parse::<i64>().ok()?, om.parse::<i64>().ok()?);
+            if !(0..=14).contains(&oh) || !(0..=59).contains(&om) {
+                return None;
+            }
+            sign * (oh * 3600 + om * 60)
         }
     };
     // Days from civil (Howard Hinnant).
@@ -338,6 +349,8 @@ mod tests {
             "2026-13-01T00:00:00Z",
             "x-1-1T00:00:00Z",
             "2026-12-05T25:00:00Z",
+            "99999999999999999-01-01T00:00:00Z",
+            "2026-12-05T00:00:00+99999999999999:00",
         ] {
             assert_eq!(parse_datetime(bad), None, "{bad}");
         }
