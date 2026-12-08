@@ -127,7 +127,7 @@ pub fn tls_findings(r: &TlsReport) -> Vec<Finding> {
             Severity::High,
             FixNow,
             Selected,
-            "No post-quantum key exchange: TLS 1.3 is off",
+            "Traffic could be read later by a quantum computer: TLS 1.3 is off",
             Vec::new(),
             "Turn on TLS 1.3 and enable the X25519MLKEM768 group.",
         ));
@@ -143,7 +143,7 @@ pub fn tls_findings(r: &TlsReport) -> Vec<Finding> {
             Severity::High,
             FixNow,
             Selected,
-            "No post-quantum key exchange",
+            "Traffic could be read later by a quantum computer",
             classical,
             "Enable the X25519MLKEM768 group. Recent OpenSSL, BoringSSL, rustls and most CDNs support it.",
         ));
@@ -153,7 +153,7 @@ pub fn tls_findings(r: &TlsReport) -> Vec<Finding> {
             Severity::Medium,
             FixNow,
             Selected,
-            "Only a pre-standard Kyber group is offered",
+            "Only an early test version of post-quantum encryption is offered",
             vec!["X25519Kyber768Draft00".to_owned()],
             "Replace the draft Kyber group with X25519MLKEM768.",
         ));
@@ -169,7 +169,7 @@ pub fn tls_findings(r: &TlsReport) -> Vec<Finding> {
             Severity::Info,
             FixNow,
             Selected,
-            "Post-quantum group selected but not confirmed by a full handshake",
+            "Post-quantum encryption picked but not confirmed",
             names,
             "No action needed if the group is intended. A full handshake check will run when a second engine supports it.",
         ));
@@ -182,7 +182,7 @@ pub fn tls_findings(r: &TlsReport) -> Vec<Finding> {
             Severity::Critical,
             FixNow,
             Selected,
-            "Server allows SSL 3.0",
+            "Server allows SSL 3.0, which is broken",
             Vec::new(),
             "Turn off SSL 3.0. Allow TLS 1.2 and TLS 1.3 only.",
         ));
@@ -251,7 +251,7 @@ pub fn tls_findings(r: &TlsReport) -> Vec<Finding> {
             },
             FixNow,
             Selected,
-            "Broken cipher suites allowed",
+            "Server allows encryption that can be broken today",
             broken,
             "Remove NULL, anonymous, export, RC4, DES, 3DES and IDEA suites.",
         ));
@@ -262,7 +262,7 @@ pub fn tls_findings(r: &TlsReport) -> Vec<Finding> {
             Severity::Medium,
             FixNow,
             Selected,
-            "Cipher suites without forward secrecy",
+            "Past traffic can be read if the server key leaks",
             no_fs,
             "Remove TLS_RSA_* and static DH suites. Keep ECDHE suites.",
         ));
@@ -273,7 +273,7 @@ pub fn tls_findings(r: &TlsReport) -> Vec<Finding> {
             Severity::High,
             FixNow,
             Selected,
-            "Weak key-exchange parameters",
+            "Server sets up connections with weak keys",
             weak_kx,
             "Use DH groups of at least 2048 bits (ffdhe2048 or larger), or drop DHE suites.",
         ));
@@ -303,7 +303,10 @@ pub fn tls_findings(r: &TlsReport) -> Vec<Finding> {
                 Severity::High,
                 FixNow,
                 Selected,
-                format!("Certificate signed with {}", cert.signature.algorithm),
+                format!(
+                    "Certificate uses a broken signature: {}",
+                    cert.signature.algorithm
+                ),
                 vec![who.clone()],
                 "Reissue the certificate with a SHA-256 or stronger signature.",
             ));
@@ -375,7 +378,7 @@ fn trust_findings(r: &TlsReport, out: &mut Vec<Finding>) {
             T::UnknownIssuer => add(
                 out,
                 "tls.cert.untrusted",
-                "Certificate does not chain to a trusted root",
+                "Certificate is not trusted by browsers",
                 "Use a certificate from a public CA, and send the full chain including intermediates.",
                 item,
             ),
@@ -397,7 +400,7 @@ fn trust_findings(r: &TlsReport, out: &mut Vec<Finding>) {
                         Severity::High,
                         FixNow,
                         Selected,
-                        "A certificate in the chain is outside its validity period",
+                        "A certificate in the chain has expired or is not valid yet",
                         vec![item],
                         "Renew the certificate, and replace any expired intermediate.",
                     ));
@@ -434,7 +437,7 @@ pub fn ssh_findings(s: &SshServer, confirmed: &[KexEvidence]) -> Vec<Finding> {
             Severity::High,
             FixNow,
             Offered,
-            "No post-quantum key exchange offered",
+            "SSH sessions could be read later by a quantum computer",
             kex.iter().map(|n| (*n).clone()).collect(),
             "Upgrade to OpenSSH 9.9 or later and allow mlkem768x25519-sha256.",
         ));
@@ -449,7 +452,7 @@ pub fn ssh_findings(s: &SshServer, confirmed: &[KexEvidence]) -> Vec<Finding> {
                 Severity::Info,
                 FixNow,
                 Offered,
-                "Post-quantum key exchange offered but not confirmed by a full key exchange",
+                "Post-quantum SSH offered but not confirmed",
                 pq.iter()
                     .map(|e| format!("{}: {}", e.name, e.note.as_deref().unwrap_or("not confirmed")))
                     .collect(),
@@ -469,28 +472,28 @@ pub fn ssh_findings(s: &SshServer, confirmed: &[KexEvidence]) -> Vec<Finding> {
             "ssh.kex.broken",
             SshKind::Kex,
             &k.kex,
-            "SHA-1 or 1024-bit key exchange offered",
+            "SSH sets up sessions with broken methods",
             "Remove diffie-hellman-group1-sha1, group14-sha1 and group-exchange-sha1.",
         ),
         (
             "ssh.hostkey.broken",
             SshKind::HostKey,
             &k.host_key,
-            "SHA-1 or DSA host key signatures offered",
+            "SSH server proves its identity with broken signatures",
             "Remove ssh-rsa and ssh-dss. Keep rsa-sha2-256, rsa-sha2-512 and ssh-ed25519.",
         ),
         (
             "ssh.cipher.broken",
             SshKind::Cipher,
             &k.ciphers_s2c,
-            "Broken ciphers offered",
+            "SSH allows encryption that can be broken today",
             "Remove 3des-cbc, blowfish-cbc, cast128-cbc, arcfour and none.",
         ),
         (
             "ssh.mac.broken",
             SshKind::Mac,
             &k.macs_s2c,
-            "MD5 MACs offered",
+            "SSH checks messages with broken MD5",
             "Remove hmac-md5 MACs.",
         ),
     ];
@@ -524,7 +527,7 @@ pub fn ssh_findings(s: &SshServer, confirmed: &[KexEvidence]) -> Vec<Finding> {
             Severity::Low,
             FixNow,
             Offered,
-            "Strict key exchange not offered (Terrapin)",
+            "SSH is open to the Terrapin attack",
             Vec::new(),
             "Upgrade to OpenSSH 9.6 or later.",
         ));
@@ -535,7 +538,7 @@ pub fn ssh_findings(s: &SshServer, confirmed: &[KexEvidence]) -> Vec<Finding> {
             Severity::High,
             FixNow,
             Offered,
-            "Server also accepts SSH protocol 1",
+            "Server accepts SSH version 1, which is broken",
             vec![s.ident.software.clone()],
             "Turn off SSH protocol 1.",
         ));
@@ -552,7 +555,7 @@ pub fn ssh_findings(s: &SshServer, confirmed: &[KexEvidence]) -> Vec<Finding> {
             Severity::Low,
             EcosystemBlocked,
             Offered,
-            "Host keys can be broken by a quantum computer",
+            "SSH host keys can be broken by a quantum computer",
             host_keys,
             "Track only. SSH has no standard post-quantum host key yet.",
         ));
@@ -587,7 +590,7 @@ pub fn mail_findings(p: &MailPosture) -> Vec<Finding> {
             Severity::Medium,
             FixNow,
             Offered,
-            "MTA-STS policy is published but senders cannot use it",
+            "Email security policy (MTA-STS) is broken, so senders ignore it",
             sts.problems.clone(),
             "Fix the policy at https://mta-sts.<domain>/.well-known/mta-sts.txt and keep exactly one _mta-sts TXT record.",
         ));
@@ -604,7 +607,7 @@ pub fn mail_findings(p: &MailPosture) -> Vec<Finding> {
             FixNow,
             Offered,
             if enforce {
-                "MX hosts missing from the MTA-STS policy: senders will not deliver to them"
+                "Mail servers missing from the MTA-STS policy will not get mail"
             } else {
                 "MX hosts missing from the MTA-STS policy"
             },
@@ -632,7 +635,7 @@ pub fn mail_findings(p: &MailPosture) -> Vec<Finding> {
             Severity::Medium,
             FixNow,
             Offered,
-            "Senders can fall back to plaintext when delivering mail to this domain",
+            "Email to this domain can be sent without encryption",
             items,
             "Publish an MTA-STS policy in enforce mode, or sign the zone with DNSSEC and publish DANE TLSA records for every MX host.",
         ));
@@ -651,7 +654,7 @@ pub fn mail_findings(p: &MailPosture) -> Vec<Finding> {
             Severity::Medium,
             FixNow,
             Offered,
-            "TLSA records are published but DNSSEC does not validate them, so senders ignore them",
+            "DANE records are not protected by DNSSEC, so senders ignore them",
             not_validated,
             "Sign the zones of the domain and its MX hosts with DNSSEC and publish DS records at the parent, or remove the TLSA records.",
         ));
@@ -669,7 +672,7 @@ pub fn mail_findings(p: &MailPosture) -> Vec<Finding> {
             Severity::Medium,
             FixNow,
             Offered,
-            "TLSA lookup failed: senders that use DANE hold mail for these hosts",
+            "DANE records cannot be looked up, so some senders hold mail",
             failed,
             "Check the DNSSEC signatures of the MX host's zone, for example with dnsviz.net.",
         ));
@@ -685,7 +688,7 @@ pub fn mail_findings(p: &MailPosture) -> Vec<Finding> {
             Severity::Low,
             FixNow,
             Offered,
-            "TLSA records use only PKIX usages, which SMTP senders ignore",
+            "DANE records are of a type mail senders ignore",
             unusable,
             "Publish DANE-EE (3 1 1) or DANE-TA (2 1 1) records instead.",
         ));
@@ -713,7 +716,7 @@ pub fn mail_findings(p: &MailPosture) -> Vec<Finding> {
             Severity::High,
             FixNow,
             Completed,
-            "Certificate does not match the TLSA records: senders that use DANE will not deliver",
+            "Mail certificate does not match its DANE records, so some senders will not deliver",
             mismatched,
             "Publish TLSA records for the current certificate key before changing certificates, and keep the old record until the change is done.",
         ));
@@ -724,7 +727,7 @@ pub fn mail_findings(p: &MailPosture) -> Vec<Finding> {
             Severity::Info,
             FixNow,
             Offered,
-            "No usable TLS reporting address",
+            "No address set for email encryption reports (TLS-RPT)",
             if p.tls_rpt.problems.is_empty() {
                 vec![format!("No TXT record at _smtp._tls.{}", p.domain)]
             } else {
@@ -757,7 +760,7 @@ pub fn ike_findings(r: &IkeReport) -> Vec<Finding> {
             if broken { Severity::High } else { Severity::Medium },
             FixNow,
             Selected,
-            "Weak Diffie-Hellman groups accepted",
+            "VPN sets up connections with weak keys",
             weak,
             "Remove MODP groups under 2048 bits and groups 22, 23 and 24. Use Curve25519, ECP-256, ECP-384 or MODP-3072 and above.",
         ));
@@ -776,7 +779,7 @@ pub fn ike_findings(r: &IkeReport) -> Vec<Finding> {
             },
             FixNow,
             Selected,
-            "DES or 3DES accepted",
+            "VPN accepts broken encryption (DES or 3DES)",
             ciphers.iter().map(|e| e.name.to_owned()).collect(),
             "Remove DES and 3DES. Use AES-GCM, or AES-CBC with a SHA-2 integrity algorithm.",
         ));
@@ -797,7 +800,7 @@ pub fn ike_findings(r: &IkeReport) -> Vec<Finding> {
             if md5 { Severity::Medium } else { Severity::Low },
             FixNow,
             Selected,
-            "MD5 or SHA-1 accepted for integrity or key derivation",
+            "VPN accepts broken hashes (MD5 or SHA-1)",
             hashes,
             "Remove MD5 and SHA-1. Use SHA2-256 or stronger, or an AEAD cipher such as AES-GCM.",
         ));
@@ -809,7 +812,7 @@ pub fn ike_findings(r: &IkeReport) -> Vec<Finding> {
             Severity::High,
             FixNow,
             Selected,
-            "No post-quantum key exchange",
+            "VPN traffic could be read later by a quantum computer",
             groups.iter().map(|g| g.name.to_owned()).collect(),
             "Add ML-KEM-768 as an additional key exchange (RFC 9370). strongSwan 6 supports it.",
         ));
@@ -824,7 +827,7 @@ pub fn ike_findings(r: &IkeReport) -> Vec<Finding> {
             Severity::Medium,
             FixNow,
             Selected,
-            "ML-KEM is accepted but not chosen when a client offers it",
+            "VPN supports post-quantum encryption but does not use it first",
             r.chosen.iter().map(|a| a.name.to_owned()).collect(),
             "Put the proposals with ML-KEM first in the gateway's configuration.",
         ));
@@ -842,7 +845,7 @@ pub fn hsts_findings(h: &HstsCheck) -> Vec<Finding> {
             Severity::Low,
             FixNow,
             Completed,
-            "HSTS is not set",
+            "Browsers are not told to always use HTTPS (HSTS)",
             item(""),
             SET,
         )],
@@ -851,7 +854,7 @@ pub fn hsts_findings(h: &HstsCheck) -> Vec<Finding> {
             Severity::Low,
             FixNow,
             Completed,
-            "HSTS is turned off (max-age=0)",
+            "Browsers are told they may stop using HTTPS (HSTS max-age=0)",
             item(""),
             SET,
         )],
@@ -860,7 +863,7 @@ pub fn hsts_findings(h: &HstsCheck) -> Vec<Finding> {
             Severity::Low,
             FixNow,
             Completed,
-            "Browsers ignore the HSTS header",
+            "Browsers ignore the always-use-HTTPS setting (HSTS)",
             item(&format!("({reason})")),
             "Send one Strict-Transport-Security header with a numeric max-age and each directive once.",
         )],
@@ -869,7 +872,7 @@ pub fn hsts_findings(h: &HstsCheck) -> Vec<Finding> {
             Severity::Low,
             FixNow,
             Completed,
-            "HSTS max-age is under one year",
+            "The always-use-HTTPS setting (HSTS) lasts under a year",
             item(&format!(
                 "(max-age={}, {})",
                 policy.max_age,
@@ -899,7 +902,7 @@ pub fn dnssec_findings(p: &DnssecPosture) -> Vec<Finding> {
             Severity::High,
             FixNow,
             Completed,
-            "DNSSEC validation fails for the zone",
+            "DNS signatures (DNSSEC) fail, so some users cannot reach this domain",
             vec![format!("{zone}: {reason}")],
             "Make the DS record at the registrar match a published KSK, or re-sign the zone. Validating resolvers answer SERVFAIL for every name in it until then.",
         )),
@@ -908,7 +911,7 @@ pub fn dnssec_findings(p: &DnssecPosture) -> Vec<Finding> {
             Severity::Medium,
             FixNow,
             Completed,
-            "The zone is signed but the parent has no DS record",
+            "DNS is signed, but signing is not turned on at the registrar",
             vec![zone.clone()],
             "Publish a SHA-256 DS record for the KSK at the registrar.",
         )),
@@ -917,7 +920,7 @@ pub fn dnssec_findings(p: &DnssecPosture) -> Vec<Finding> {
             Severity::Info,
             FixNow,
             Completed,
-            "The zone is not signed with DNSSEC",
+            "DNS answers are not signed (DNSSEC), so they can be faked",
             vec![zone.clone()],
             "Sign the zone with algorithm 13 (ECDSAP256SHA256) and publish its DS record at the registrar.",
         )),
@@ -930,7 +933,7 @@ pub fn dnssec_findings(p: &DnssecPosture) -> Vec<Finding> {
             Severity::Medium,
             FixNow,
             Offered,
-            "DNSSEC keys use a retired algorithm",
+            "DNS signing uses an old method that is being retired",
             retired,
             "Roll the zone to algorithm 13 (ECDSAP256SHA256) or 15 (ED25519). Validators are dropping SHA-1, and then treat the zone as unsigned.",
         ));
@@ -942,7 +945,7 @@ pub fn dnssec_findings(p: &DnssecPosture) -> Vec<Finding> {
             Severity::Medium,
             FixNow,
             Offered,
-            "DNSSEC RSA keys under 2048 bits",
+            "DNS signing keys are too small",
             small,
             "Use RSA keys of at least 2048 bits, or roll to algorithm 13 (ECDSAP256SHA256).",
         ));
@@ -958,7 +961,7 @@ pub fn dnssec_findings(p: &DnssecPosture) -> Vec<Finding> {
             Severity::Low,
             FixNow,
             Offered,
-            "DS records use a retired digest",
+            "The registrar's DNS signing record (DS) uses an old hash",
             weak_ds,
             "Publish a SHA-256 DS record at the registrar and remove the SHA-1 or GOST one.",
         ));
@@ -976,7 +979,7 @@ pub fn dnssec_findings(p: &DnssecPosture) -> Vec<Finding> {
             Severity::Low,
             EcosystemBlocked,
             Offered,
-            "DNSSEC signatures can be broken by a quantum computer",
+            "DNS signatures can be broken by a quantum computer",
             quantum,
             "Track only. No post-quantum DNSSEC algorithm is standardised yet.",
         ));
@@ -1000,7 +1003,7 @@ pub fn oidc_findings(p: &OidcPosture, now: i64) -> Vec<Finding> {
             Severity::Critical,
             FixNow,
             Offered,
-            "The JWKS publishes private or secret key material",
+            "Secret sign-in keys are published for anyone to read",
             leaked,
             "Remove these keys from the JWKS now and replace them. Anyone who fetched them can sign tokens. Publish public members only.",
         ));
@@ -1017,7 +1020,7 @@ pub fn oidc_findings(p: &OidcPosture, now: i64) -> Vec<Finding> {
             Severity::High,
             FixNow,
             Offered,
-            "Published RSA keys under 2048 bits",
+            "Sign-in token keys are too small",
             small,
             "Replace them with RSA-2048 or larger, or with P-256 keys, and roll clients over.",
         ));
@@ -1032,7 +1035,7 @@ pub fn oidc_findings(p: &OidcPosture, now: i64) -> Vec<Finding> {
             Severity::Medium,
             FixNow,
             Offered,
-            "The provider lists unsigned ID tokens (alg none)",
+            "Sign-in provider allows unsigned tokens",
             vec![p.discovery_url.clone().unwrap_or_default()],
             "Remove none from id_token_signing_alg_values_supported.",
         ));
@@ -1043,7 +1046,7 @@ pub fn oidc_findings(p: &OidcPosture, now: i64) -> Vec<Finding> {
             Severity::Medium,
             FixNow,
             Offered,
-            "The discovery document names a different issuer",
+            "Sign-in settings name a different provider",
             vec![format!("asked for {asked}, the document says {said}")],
             "Serve each issuer's discovery document at its own URL with that exact issuer value. Clients reject a mismatch.",
         ));
@@ -1054,7 +1057,7 @@ pub fn oidc_findings(p: &OidcPosture, now: i64) -> Vec<Finding> {
             Severity::High,
             FixNow,
             Offered,
-            "The JWKS is served over plain HTTP",
+            "Sign-in keys are served without encryption",
             vec![uri.to_owned()],
             "Serve the JWKS over HTTPS and update jwks_uri. Over HTTP an attacker can swap in their own keys.",
         ));
@@ -1079,7 +1082,7 @@ pub fn oidc_findings(p: &OidcPosture, now: i64) -> Vec<Finding> {
             Severity::Low,
             FixNow,
             Offered,
-            "Published keys carry expired certificates",
+            "Sign-in keys have expired certificates",
             expired,
             "Remove retired keys from the JWKS, or reissue their certificates.",
         ));
@@ -1096,7 +1099,7 @@ pub fn oidc_findings(p: &OidcPosture, now: i64) -> Vec<Finding> {
             Severity::Low,
             EcosystemBlocked,
             Offered,
-            "Published token keys can be broken by a quantum computer",
+            "Sign-in token keys can be broken by a quantum computer",
             quantum,
             "Track only. Plan ML-DSA keys once the provider and its clients support them.",
         ));
@@ -1120,7 +1123,7 @@ pub fn saml_findings(m: &SamlMetadata, now: i64) -> Vec<Finding> {
             Severity::High,
             FixNow,
             Offered,
-            "Published SAML keys that can be broken today",
+            "Single sign-on (SAML) keys can be broken today",
             broken,
             "Replace them with RSA-2048 or larger, or P-256 keys. Publish the new certificate next to the old one before switching.",
         ));
@@ -1138,7 +1141,7 @@ pub fn saml_findings(m: &SamlMetadata, now: i64) -> Vec<Finding> {
             Severity::Medium,
             FixNow,
             Offered,
-            "The metadata is signed with SHA-1",
+            "Single sign-on settings are signed with SHA-1, which is broken",
             weak,
             "Sign the metadata with rsa-sha256 and a SHA-256 digest.",
         ));
@@ -1149,7 +1152,7 @@ pub fn saml_findings(m: &SamlMetadata, now: i64) -> Vec<Finding> {
             Severity::Medium,
             FixNow,
             Offered,
-            "The metadata has passed its validUntil date",
+            "Single sign-on settings have expired",
             vec![format!("validUntil {}", crate::cbom::rfc3339(t))],
             "Publish metadata with a validUntil date in the future and refresh it before that date. Consumers that honour validUntil refuse it.",
         ));
@@ -1166,7 +1169,7 @@ pub fn saml_findings(m: &SamlMetadata, now: i64) -> Vec<Finding> {
             Severity::Low,
             FixNow,
             Offered,
-            "Published SAML certificates have expired",
+            "Single sign-on certificates have expired",
             expired,
             "Publish a new certificate next to the old one, switch signing to it, then remove the old one.",
         ));
@@ -1177,7 +1180,7 @@ pub fn saml_findings(m: &SamlMetadata, now: i64) -> Vec<Finding> {
             Severity::Low,
             FixNow,
             Offered,
-            "Certificates in the metadata do not parse",
+            "Single sign-on certificates cannot be read",
             m.unreadable.clone(),
             "Publish each certificate as base64 DER in ds:X509Certificate.",
         ));
@@ -1194,7 +1197,7 @@ pub fn saml_findings(m: &SamlMetadata, now: i64) -> Vec<Finding> {
             Severity::Low,
             EcosystemBlocked,
             Offered,
-            "Published SAML keys can be broken by a quantum computer",
+            "Single sign-on keys can be broken by a quantum computer",
             quantum,
             "Track only. XML signatures have no standard post-quantum algorithm yet.",
         ));

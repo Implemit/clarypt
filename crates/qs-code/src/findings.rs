@@ -112,7 +112,7 @@ pub fn findings(scan: &CodeScan) -> Vec<Finding> {
                 "code.kex.quantum-vulnerable",
                 Severity::Medium,
                 FixNow,
-                format!("Code encrypts or agrees keys with {algs}"),
+                format!("Code uses encryption a quantum computer could break: {algs}"),
                 items,
                 "Move key exchange to hybrid ML-KEM (X25519MLKEM768) and encryption to ML-KEM, using a library version that offers them.",
             )
@@ -126,7 +126,7 @@ pub fn findings(scan: &CodeScan) -> Vec<Finding> {
                 "code.signature.quantum-vulnerable",
                 Severity::Low,
                 EcosystemBlocked,
-                format!("Code signs with {algs}"),
+                format!("Code uses signatures a quantum computer could break: {algs}"),
                 items,
                 "Plan a move to ML-DSA where both sides are yours. Signatures others must check wait until their software supports ML-DSA.",
             )
@@ -140,7 +140,7 @@ pub fn findings(scan: &CodeScan) -> Vec<Finding> {
                 "code.hash.weak",
                 Severity::Low,
                 FixNow,
-                format!("Code uses {algs}"),
+                format!("Code uses broken hashes: {algs}"),
                 items,
                 "Use SHA-256 or stronger for signatures, passwords and integrity checks. A checksum with no security role can stay: record an exception.",
             )
@@ -154,7 +154,7 @@ pub fn findings(scan: &CodeScan) -> Vec<Finding> {
                 "code.cipher.weak",
                 Severity::High,
                 FixNow,
-                format!("Code encrypts with {algs}"),
+                format!("Code uses broken encryption: {algs}"),
                 items,
                 "Use AES-256-GCM or ChaCha20-Poly1305, then re-encrypt data the old cipher protected.",
             )
@@ -184,7 +184,7 @@ pub fn findings(scan: &CodeScan) -> Vec<Finding> {
             "code.library.no-pq",
             severity,
             FixNow,
-            format!("Cryptography libraries with no post-quantum version: {names}"),
+            format!("Encryption libraries with no post-quantum version: {names}"),
             items,
             "Replace each library with one that offers ML-KEM and ML-DSA, such as the maintained library named in the playbook.",
         )
@@ -194,7 +194,7 @@ pub fn findings(scan: &CodeScan) -> Vec<Finding> {
             "code.library.upgrade",
             severity,
             FixNow,
-            format!("Cryptography libraries to upgrade for post-quantum support: {names}"),
+            format!("Encryption libraries to upgrade for post-quantum support: {names}"),
             items,
             "Upgrade each library to the version listed, which offers post-quantum algorithms.",
         )
@@ -273,7 +273,10 @@ mod tests {
                 "code.library.upgrade"
             ]
         );
-        assert_eq!(f[0].title, "Code encrypts or agrees keys with ECDH, RSA");
+        assert_eq!(
+            f[0].title,
+            "Code uses encryption a quantum computer could break: ECDH, RSA"
+        );
         assert_eq!(f[0].items, ["src/a.py:1 RSA", "src/a.py:2 ECDH"]);
         assert_eq!(f[1].class, FindingClass::EcosystemBlocked);
         assert_eq!(f[4].items, ["deploy/key.pem:1 RSA PRIVATE KEY"]);
