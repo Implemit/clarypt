@@ -1,0 +1,5 @@
+# Parser tests in this public commit use empty delimiters, a format string
+# and an artificial encrypted header followed by 64 copies of the letter A.
+f2c49504994b4b9d966aef930568eb75094da310:crates/qs-code/src/binary.rs:private-key:629
+f2c49504994b4b9d966aef930568eb75094da310:crates/qs-code/src/binary.rs:private-key:631
+f2c49504994b4b9d966aef930568eb75094da310:crates/qs-code/src/binary.rs:private-key:658
