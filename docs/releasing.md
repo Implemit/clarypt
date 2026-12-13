@@ -2,7 +2,8 @@
 
 ## Cut a release
 
-1. Set `version` in the workspace `Cargo.toml` and commit it to `main`.
+1. Set `version` in the public workspace `Cargo.toml` and commit it to `main`.
+   Check that CI passes and that the tag is unused, including earlier Qshift releases.
 2. Tag the commit and push the tag:
 
    ```bash
@@ -13,7 +14,7 @@
 3. The `release` workflow builds six archives, writes `SHA256SUMS`, signs it
    with Sigstore (keyless, GitHub OIDC), attests build provenance for every
    archive, adds a CycloneDX SBOM and publishes the GitHub release.
-4. After the GitHub release, the `crates` job publishes the five crates to
+4. After the GitHub release, the `crates` job publishes the six crates to
    crates.io with trusted publishing. No token is stored: crates.io trusts
    `release.yml` in Implemit/clarypt running in the `crates-io` environment.
 5. Update the Homebrew formula:
@@ -61,5 +62,4 @@ gh attestation verify clarypt-0.1.0-x86_64-unknown-linux-musl.tar.gz --repo Impl
 
 - winget manifest (a pull request to microsoft/winget-pkgs per release).
 - apt and rpm repositories.
-- PyPI, npm and Docker Hub names. crates.io has clarypt, clarypt-core,
-  clarypt-egress, clarypt-tls and clarypt-net.
+- PyPI, npm and Docker Hub names.

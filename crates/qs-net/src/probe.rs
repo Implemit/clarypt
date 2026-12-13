@@ -12,9 +12,12 @@ use clarypt_tls::Starttls;
 use serde::{Deserialize, Serialize};
 
 use crate::mail::{MailPosture, mail_posture};
+use crate::oidc::{OidcPosture, oidc_posture};
+use crate::saml::{SamlPosture, saml_posture};
 use crate::{
     Finding, IkeOptions, IkeReport, KexEvidence, SshServer, TlsOptions, TlsReport, confirm_ssh, ike_findings,
-    legs_findings, mail_findings, probe_ssh, scan_ike, scan_tls_legs, ssh_findings,
+    legs_findings, mail_findings, oidc_findings, probe_ssh, saml_findings, scan_ike, scan_tls_legs,
+    ssh_findings,
 };
 
 /// How an endpoint is assessed.
@@ -29,10 +32,16 @@ pub enum Probe {
     /// A domain's inbound mail posture: MX, MTA-STS, TLS-RPT and DANE records, and
     /// the public MTA-STS policy file. Nothing is sent to the mail servers.
     Mail,
+    /// An OpenID Connect issuer: its discovery document and the signing keys it
+    /// publishes. The asset's identifier is the issuer URL.
+    Oidc,
+    /// SAML 2.0 metadata: signing and encryption certificates and the metadata's own
+    /// signature. The asset's identifier is the metadata URL.
+    Saml,
 }
 
 /// Protocol names as assets store them, with their probe.
-const PROTOCOLS: [(&str, Probe); 12] = [
+const PROTOCOLS: [(&str, Probe); 14] = [
     ("tls", Probe::Tls(None)),
     ("smtp", Probe::Tls(Some(Starttls::Smtp))),
     ("imap", Probe::Tls(Some(Starttls::Imap))),
@@ -45,6 +54,8 @@ const PROTOCOLS: [(&str, Probe); 12] = [
     ("ssh", Probe::Ssh),
     ("ike", Probe::Ike),
     ("mail", Probe::Mail),
+    ("oidc", Probe::Oidc),
+    ("saml", Probe::Saml),
 ];
 
 impl Probe {
@@ -67,7 +78,19 @@ impl Probe {
             Self::Ssh => 22,
             Self::Ike => 500,
             Self::Mail => 25,
+            Self::Oidc | Self::Saml => 443,
         }
+    }
+
+    /// Whether the asset names a URL rather than a host: identity metadata.
+    pub const fn is_url(self) -> bool {
+        matches!(self, Self::Oidc | Self::Saml)
+    }
+
+    /// Whether the probe reads only what is published for anyone to read, so it
+    /// needs no authorisation to test: mail records and identity metadata.
+    pub const fn reads_public(self) -> bool {
+        matches!(self, Self::Mail | Self::Oidc | Self::Saml)
     }
 
     /// The probe for a port on a host nobody has described: the protocol whose
@@ -76,7 +99,7 @@ impl Probe {
         PROTOCOLS
             .iter()
             .map(|(_, p)| *p)
-            .filter(|p| *p != Self::Mail)
+            .filter(|p| !p.is_url())
             .find(|p| p.default_port() == port)
             .unwrap_or(Self::Tls(None))
     }
@@ -101,6 +124,12 @@ pub enum Report {
     /// The posture, or why it could not be read. Never sent by an agent.
     #[serde(skip)]
     Mail(Result<MailPosture, String>),
+    /// Never sent by an agent.
+    #[serde(skip)]
+    Oidc(OidcPosture),
+    /// Never sent by an agent.
+    #[serde(skip)]
+    Saml(SamlPosture),
 }
 
 /// One endpoint's result as an agent sends it. The server picks the probe from
@@ -145,6 +174,8 @@ pub async fn run(policy: &Policy, host: &str, port: u16, probe: Probe) -> Report
             Report::Ike(scan_ike(policy, host, &opts).await)
         }
         Probe::Mail => Report::Mail(mail_posture(host).await.map_err(|e| e.to_string())),
+        Probe::Oidc => Report::Oidc(oidc_posture(policy, Some(host), None).await),
+        Probe::Saml => Report::Saml(saml_posture(policy, host).await),
     }
 }
 
@@ -170,6 +201,20 @@ impl Report {
                 errors: vec!["no answer".to_owned()],
             }),
             Probe::Mail => Self::Mail(Err("no answer".to_owned())),
+            Probe::Oidc => Self::Oidc(OidcPosture {
+                issuer: Some(host.to_owned()),
+                discovery_url: None,
+                discovery: None,
+                jwks_uri: None,
+                jwks_read: false,
+                keys: Vec::new(),
+                errors: vec!["no answer".to_owned()],
+            }),
+            Probe::Saml => Self::Saml(SamlPosture {
+                url: host.to_owned(),
+                metadata: None,
+                errors: vec!["no answer".to_owned()],
+            }),
         }
     }
 
@@ -182,6 +227,8 @@ impl Report {
             Self::Ssh(r) => r.server.is_some(),
             Self::Ike(r) => r.answered,
             Self::Mail(r) => r.is_ok(),
+            Self::Oidc(p) => p.assessed(),
+            Self::Saml(p) => p.metadata.is_some(),
         }
     }
 
@@ -195,6 +242,12 @@ impl Report {
                 .unwrap_or_default(),
             Self::Ike(r) => ike_findings(r),
             Self::Mail(r) => r.as_ref().map(mail_findings).unwrap_or_default(),
+            Self::Oidc(p) => oidc_findings(p, unix_now()),
+            Self::Saml(p) => p
+                .metadata
+                .as_ref()
+                .map(|m| saml_findings(m, unix_now()))
+                .unwrap_or_default(),
         }
     }
 
@@ -206,6 +259,13 @@ impl Report {
             (Self::Tls(_), Probe::Tls(_)) | (Self::Ssh(_), Probe::Ssh) | (Self::Ike(_), Probe::Ike)
         )
     }
+}
+
+/// Seconds since 1970, for certificate and metadata expiry.
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 #[cfg(test)]
@@ -231,6 +291,9 @@ mod tests {
         assert_eq!(Probe::for_port(8443), Probe::Tls(None));
         // Port 25 is a mail server's STARTTLS, not the domain's mail posture.
         assert_eq!(Probe::for_port(25), Probe::Tls(Some(Starttls::Smtp)));
+        // Identity metadata is named by URL, never picked by port.
+        assert_eq!(Probe::for_port(443), Probe::Tls(None));
+        assert!(Probe::Oidc.is_url() && Probe::Saml.is_url() && !Probe::Mail.is_url());
     }
 
     #[test]

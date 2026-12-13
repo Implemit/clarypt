@@ -10,8 +10,10 @@
 //! read for the cryptography libraries in [`LIBRARIES`], with the version,
 //! where it is used, and whether that version offers post-quantum algorithms.
 
+pub mod binary;
 mod deps;
 mod findings;
+pub mod iac;
 mod names;
 mod rules;
 mod walk;
@@ -27,6 +29,7 @@ use serde_json::{Value, json};
 pub use clarypt_net::cbom::rfc3339;
 pub use deps::{Dependency, Ecosystem, Fix, LIBRARIES, Library, Offers, PqState, Provenance, Scope};
 pub use findings::findings;
+pub use iac::{IacFinding, IacFix, IacKind};
 pub use names::{Alg, Context};
 pub use rules::{Rules, RulesError};
 pub use walk::{Limits, display_path};
@@ -90,6 +93,9 @@ pub struct CodeScan {
     pub keys: Vec<KeyInCode>,
     /// Known cryptography libraries in lock files and manifests.
     pub dependencies: Vec<Dependency>,
+    /// Infrastructure-as-code TLS/key findings.
+    #[serde(default)]
+    pub iac_findings: Vec<IacFinding>,
     pub coverage: Coverage,
 }
 
@@ -107,6 +113,7 @@ impl CodeScan {
         self.uses.iter_mut().for_each(|u| strip(&mut u.path));
         self.keys.iter_mut().for_each(|k| strip(&mut k.path));
         self.dependencies.iter_mut().for_each(|d| strip(&mut d.path));
+        self.iac_findings.iter_mut().for_each(|i| strip(&mut i.path));
         for r in &mut self.coverage.roots {
             if *r == shown {
                 ".".clone_into(r);

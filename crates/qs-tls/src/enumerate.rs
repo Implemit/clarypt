@@ -246,6 +246,10 @@ pub struct SuiteScan {
     /// both RSA and ECDSA certificates show one chain per key type.
     #[serde(skip)]
     pub chains: Vec<Vec<Vec<u8>>>,
+    /// The first CertificateRequest body seen on TLS 1.2 and earlier, when the
+    /// server asked for a client certificate in its first flight.
+    #[serde(skip)]
+    pub certificate_request: Option<Vec<u8>>,
 }
 
 /// The server picked a suite that was not offered or answered with another version.
@@ -266,6 +270,7 @@ pub async fn enumerate_suites(t: &Target<'_>, version: TlsVersion) -> Result<Sui
     let mut remaining = default_suites(version);
     let mut accepted: Vec<AcceptedSuite> = Vec::new();
     let mut chains: Vec<Vec<Vec<u8>>> = Vec::new();
+    let mut certificate_request: Option<Vec<u8>> = None;
     let mut confirmed = false;
     let stopped_by = loop {
         if remaining.is_empty() {
@@ -295,6 +300,11 @@ pub async fn enumerate_suites(t: &Target<'_>, version: TlsVersion) -> Result<Sui
                     },
                     _ => (None, None),
                 };
+                if let Some(flight) = &legacy
+                    && certificate_request.is_none()
+                {
+                    certificate_request.clone_from(&flight.certificate_request);
+                }
                 if let Some(flight) = legacy
                     && !flight.certificates.is_empty()
                     && !chains.contains(&flight.certificates)
@@ -329,6 +339,7 @@ pub async fn enumerate_suites(t: &Target<'_>, version: TlsVersion) -> Result<Sui
         preference,
         stopped_by,
         chains,
+        certificate_request,
     })
 }
 

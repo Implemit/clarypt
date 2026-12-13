@@ -199,6 +199,48 @@ pub fn findings(scan: &CodeScan) -> Vec<Finding> {
             "Upgrade each library to the version listed, which offers post-quantum algorithms.",
         )
     }));
+    for (control, title, fix) in [
+        (
+            "iac.tls.legacy-protocol",
+            "Infrastructure or proxy config allows SSL 3, TLS 1.0 or TLS 1.1",
+            "Restrict TLS protocols to TLSv1.2 and TLSv1.3, or pick a load balancer policy that does.",
+        ),
+        (
+            "iac.tls.no-pq",
+            "Load balancer TLS policies in infrastructure code lack post-quantum key exchange",
+            "Update the TLS policy in Terraform or CloudFormation to a post-quantum policy.",
+        ),
+        (
+            "iac.key.weak",
+            "Infrastructure configures a weak RSA key under 2048 bits",
+            "Update the key specification to RSA_2048 or stronger.",
+        ),
+        (
+            "iac.key.quantum-vulnerable",
+            "Infrastructure provisions quantum-vulnerable asymmetric keys",
+            "Plan migration of KMS signing keys to ML-DSA or use symmetric envelopes.",
+        ),
+    ] {
+        let matching: Vec<_> = scan
+            .iac_findings
+            .iter()
+            .filter(|i| i.control == control)
+            .collect();
+        if let Some(sev) = matching.iter().map(|i| i.severity).max() {
+            let items: BTreeSet<String> = matching
+                .iter()
+                .map(|i| format!("{}:{} {} ({})", i.path, i.line, i.current, i.rule))
+                .collect();
+            out.push(finding(
+                control,
+                sev,
+                FixNow,
+                title.to_owned(),
+                listed(items),
+                fix,
+            ));
+        }
+    }
     out
 }
 
@@ -257,7 +299,7 @@ mod tests {
                 dep("cryptography", PqState::Upgrade, Scope::Prod),
                 dep("pycryptodome", PqState::Unknown, Scope::Prod),
             ],
-            coverage: Default::default(),
+            ..Default::default()
         };
         let f = findings(&scan);
         let controls: Vec<_> = f.iter().map(|f| f.control).collect();

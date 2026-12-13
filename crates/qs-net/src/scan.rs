@@ -88,6 +88,11 @@ pub struct TlsReport {
     pub certificates: Vec<CertEvidence>,
     /// Each distinct chain seen, with its trust result.
     pub chains: Vec<ChainEvidence>,
+    /// Whether the server asked for a client certificate (mutual TLS), one report per
+    /// TLS version tested: TLS 1.3 through one rustls handshake, TLS 1.2 and earlier
+    /// from the plaintext flight the suite enumeration already read.
+    #[serde(default)]
+    pub client_auth: Vec<crate::mtls::MtlsReport>,
     /// Set when the leg could not be assessed in full.
     pub errors: Vec<String>,
 }
@@ -138,6 +143,59 @@ async fn confirm_second_engine(
     _chains: &mut Vec<Vec<Vec<u8>>>,
 ) {
     ev.note = Some("no second engine for this group in this build".to_owned());
+}
+
+/// Client certificate requests: one extra rustls handshake for TLS 1.3, and the
+/// flights the suite enumeration kept for each earlier version.
+async fn client_auth(target: &Target<'_>, report: &mut TlsReport) {
+    use crate::mtls::{ClientCertState, MtlsReport, from_legacy_flight, from_tls13_probe};
+
+    let (host, port) = (report.host.clone(), report.port);
+    if report.supports(TlsVersion::Tls13) {
+        let r = match clarypt_tls::probe_client_auth_tls13(target).await {
+            Ok(p) => from_tls13_probe(&host, port, &p),
+            Err(e) => MtlsReport::without_request(
+                &host,
+                port,
+                "TLS 1.3",
+                ClientCertState::NotTested,
+                &format!("handshake failed before a request could be seen: {e}"),
+            ),
+        };
+        report.client_auth.push(r);
+        if !target.pause.is_zero() {
+            tokio::time::sleep(target.pause).await;
+        }
+    }
+    for v in [
+        TlsVersion::Tls12,
+        TlsVersion::Tls11,
+        TlsVersion::Tls10,
+        TlsVersion::Ssl3,
+    ] {
+        if !report.supports(v) {
+            continue;
+        }
+        let addr = report
+            .versions
+            .iter()
+            .find(|r| r.version == v)
+            .and_then(|r| r.addr);
+        let mut r = match report.suites.iter().find(|s| s.version == v) {
+            Some(scan) if !scan.accepted.is_empty() => {
+                from_legacy_flight(&host, port, v, scan.certificate_request.as_deref())
+            }
+            _ => MtlsReport::without_request(
+                &host,
+                port,
+                crate::mtls::version_name(v),
+                ClientCertState::NotTested,
+                "no handshake for this version got far enough",
+            ),
+        };
+        r.addr = addr;
+        report.client_auth.push(r);
+    }
 }
 
 fn is_dns_name(host: &str) -> bool {
@@ -216,6 +274,7 @@ fn empty_report(host: &str, opts: &TlsOptions) -> TlsReport {
         groups: Vec::new(),
         certificates: Vec::new(),
         chains: Vec::new(),
+        client_auth: Vec::new(),
         errors: Vec::new(),
     }
 }
@@ -260,6 +319,8 @@ pub async fn scan_tls(policy: &Policy, host: &str, opts: &TlsOptions) -> TlsRepo
             Err(e) => report.errors.push(format!("{v:?} suites: {e}")),
         }
     }
+
+    client_auth(&target, &mut report).await;
 
     if report.supports(TlsVersion::Tls13) {
         match probe_groups(&target).await {

@@ -8,58 +8,120 @@
 //! a cryptography rule (mail transport policy, DNSSEC rollout) map to no framework.
 //! Dates are the end of the year the framework names. `docs/frameworks.md`
 //! lists the dates and their sources.
+//!
+//! SOCI (Australia's Security of Critical Infrastructure Act 2018 and its risk
+//! management program rules) sets no post-quantum date of its own. Findings are
+//! mapped to SOCI risk program evidence based on ASD guidance, so SOCI takes the
+//! ASD ISM dates.
 
 use serde::Serialize;
 
 use crate::score::ScoreCategory;
 
 /// Changes whenever a date or rule below changes.
-pub const PACK_VERSION: &str = "2026-12";
+pub const PACK_VERSION: &str = "2026-12.4";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Framework {
     pub id: &'static str,
+    /// The edition of the framework the dates come from.
+    pub edition: &'static str,
     /// Last day to stop quantum-vulnerable key exchange.
     pub key_exchange_by: Option<&'static str>,
     /// Last day to stop quantum-vulnerable signatures and certificates.
     pub signatures_by: Option<&'static str>,
 }
 
+/// The ASD ISM date, which SOCI follows too.
+const ASD_ISM_BY: Option<&str> = Some("2030-12-31");
+
 /// Same ids as `organizations.frameworks`.
 pub const FRAMEWORKS: &[Framework] = &[
     // ASD ISM: stop traditional asymmetric cryptography by the end of 2030.
     Framework {
         id: "asd_ism",
-        key_exchange_by: Some("2030-12-31"),
-        signatures_by: Some("2030-12-31"),
+        edition: "ISM, December 2024 and later",
+        key_exchange_by: ASD_ISM_BY,
+        signatures_by: ASD_ISM_BY,
     },
     // NIST IR 8547: 112-bit quantum-vulnerable algorithms deprecated after 2030, disallowed after 2035.
     Framework {
         id: "nist_ir_8547",
+        edition: "IR 8547, initial public draft, November 2024",
         key_exchange_by: Some("2030-12-31"),
         signatures_by: Some("2030-12-31"),
     },
     // CNSA 2.0: web servers, cloud services and networking use CNSA 2.0 algorithms only by 2033.
     Framework {
         id: "cnsa_2",
+        edition: "CNSA 2.0, September 2022",
         key_exchange_by: Some("2033-12-31"),
         signatures_by: Some("2033-12-31"),
     },
     // NCSC: migration complete by 2035.
     Framework {
         id: "ncsc",
+        edition: "PQC migration timelines, March 2025",
         key_exchange_by: Some("2035-12-31"),
         signatures_by: Some("2035-12-31"),
     },
     // EU coordinated roadmap: high-risk systems by the end of 2030.
     Framework {
         id: "eu_pqc",
+        edition: "Coordinated implementation roadmap, June 2025",
         key_exchange_by: Some("2030-12-31"),
         signatures_by: Some("2030-12-31"),
     },
     // PCI DSS v4.0.1: strong cryptography now (4.2.1); review cipher suites and protocols yearly (12.3.3).
+    // SOCI Act 2018 and the CIRMP Rules: no PQC date of its own, so the ASD ISM dates.
+    Framework {
+        id: "soci",
+        edition: "SOCI Act 2018 and CIRMP Rules 2023",
+        key_exchange_by: ASD_ISM_BY,
+        signatures_by: ASD_ISM_BY,
+    },
     Framework {
         id: "pci_dss_4",
+        edition: "PCI DSS v4.0.1, June 2024",
+        key_exchange_by: None,
+        signatures_by: None,
+    },
+    // APRA CPS 234 (Australian financial regulation): asks for information security
+    // controls that match the threats, with no post-quantum date. Quantum-vulnerable
+    // findings go in the regular review; ASD ISM dates are guidance, not a CPS 234 rule.
+    Framework {
+        id: "apra_cps_234",
+        edition: "APRA CPS 234, July 2019",
+        key_exchange_by: None,
+        signatures_by: None,
+    },
+    // DORA (EU financial sector digital resilience): requires a cryptography policy
+    // kept up to date with cryptanalysis, with no post-quantum date. The EU
+    // roadmap's 2030 milestone is guidance, not a DORA rule.
+    Framework {
+        id: "dora",
+        edition: "Regulation (EU) 2022/2554",
+        key_exchange_by: None,
+        signatures_by: None,
+    },
+    // ISO/IEC 27001:2022 Annex A.8.24: policy for use of cryptography, periodic review.
+    Framework {
+        id: "iso_27001",
+        edition: "ISO/IEC 27001:2022, Annex A.8.24",
+        key_exchange_by: None,
+        signatures_by: None,
+    },
+    // SOC 2 Trust Services Criteria: logical access & data transmission encryption review.
+    Framework {
+        id: "soc_2",
+        edition: "AICPA Trust Services Criteria (CC6.1, CC6.7)",
+        key_exchange_by: None,
+        signatures_by: None,
+    },
+    // HIPAA Security Rule: transmission and encryption controls review.
+    Framework {
+        id: "hipaa",
+        edition: "45 CFR Part 164 (Security Rule)",
         key_exchange_by: None,
         signatures_by: None,
     },
@@ -84,22 +146,106 @@ pub struct Due {
     pub by: Option<&'static str>,
 }
 
-/// Parts of a control id that mean the cryptography is wrong today: weak or
-/// small keys, broken or deprecated algorithms and protocols, certificates
-/// that do not validate.
+/// Controls that mean the cryptography is wrong today: weak or small keys,
+/// broken or deprecated algorithms and protocols, certificates that do not
+/// validate. Exact ids: a word inside an id says nothing on its own (a TLS 1.3
+/// policy that only lacks post-quantum key exchange is not "legacy").
+/// Certificate lifetime controls are not here: the 47-day limit is a future
+/// CA/Browser Forum rule, not weak cryptography today.
 const WRONG_TODAY: &[&str] = &[
-    "weak",
-    "small-key",
-    "broken",
-    "dsa",
-    "deprecated",
-    "ssl3",
-    "protocol.v1",
-    "no-forward-secrecy",
-    "expired",
-    "invalid",
-    "untrusted",
-    "mismatch",
+    "adcs.ca.weak-key",
+    "adcs.ca.weak-signature",
+    "adcs.template.weak-algorithm",
+    "aws.acm.expired",
+    "aws.acm.weak-key",
+    "aws.apigw.version-deprecated",
+    "aws.cloudfront.origin-version-deprecated",
+    "aws.cloudfront.version-deprecated",
+    "aws.elasticache.tls-disabled",
+    "aws.elasticache.tls-optional",
+    "aws.elb.version-deprecated",
+    "aws.iam-cert.expired",
+    "aws.iam-cert.weak-key",
+    "aws.msk.in-cluster-plaintext",
+    "aws.msk.plaintext-allowed",
+    "aws.rds.legacy-ca",
+    "aws.rds.tls-not-enforced",
+    "azure.apim.backend-version-deprecated",
+    "azure.apim.version-deprecated",
+    "azure.appgw.version-deprecated",
+    "azure.appservice.version-deprecated",
+    "azure.broker.legacy-tls",
+    "azure.db.legacy-tls",
+    "azure.db.tls-disabled",
+    "azure.frontdoor.version-deprecated",
+    "azure.keyvault.weak-key",
+    "azure.redis.legacy-tls",
+    "azure.redis.non-tls-port",
+    "azure.storage.version-deprecated",
+    "binary.crypto.embedded-key",
+    "binary.crypto.outdated-library",
+    "cloudflare.tls.flexible-mode",
+    "cloudflare.tls.legacy-version",
+    "code.cipher.weak",
+    "code.hash.weak",
+    "dns.dnssec.small-key",
+    "dns.dnssec.weak-algorithm",
+    "dns.dnssec.weak-digest",
+    "entra.certificate.weak-key",
+    "gcp.cert.expired",
+    "gcp.cert.weak-key",
+    "gcp.lb.version-deprecated",
+    "gcp.redis.tls-disabled",
+    "gcp.sql.ssl-not-required",
+    "host.cert.expired",
+    "host.cert.weak-key",
+    "host.cert.weak-signature",
+    "host.config.ssh.broken",
+    "host.config.tls.deprecated",
+    "host.config.tls.weak-cipher",
+    "host.key.dsa",
+    "host.library.openssl.deprecated",
+    "host.ssh.key.broken",
+    "http.hsts.invalid",
+    "iac.key.weak",
+    "iac.tls.legacy-protocol",
+    "ike.encr.weak",
+    "ike.hash.weak",
+    "ike.kex.weak-group",
+    "k8s.cert-manager.weak-key",
+    "k8s.ingress.weak-tls",
+    "k8s.mesh.mtls-disabled",
+    "k8s.mesh.mtls-permissive",
+    "mtls.client.unconstrained-ca-list",
+    "mtls.client.weak-sig-alg",
+    "oidc.issuer-mismatch",
+    "oidc.jwks.cert-expired",
+    "oidc.jwks.weak-key",
+    "quic.version.legacy-draft",
+    "saml.cert.expired",
+    "saml.cert.weak-key",
+    "saml.metadata.expired",
+    "saml.metadata.weak-signature",
+    "ssh.cipher.broken",
+    "ssh.hostkey.broken",
+    "ssh.hostkey.dsa",
+    "ssh.kex.broken",
+    "ssh.mac.broken",
+    "ssh.protocol.v1",
+    "tls.cert.expired",
+    "tls.cert.expiring-soon",
+    "tls.cert.invalid",
+    "tls.cert.name-mismatch",
+    "tls.cert.untrusted",
+    "tls.cert.weak-key",
+    "tls.cert.weak-signature",
+    "tls.kex.weak-params",
+    "tls.suite.broken",
+    "tls.suite.no-forward-secrecy",
+    "tls.version.deprecated",
+    "tls.version.ssl3",
+    "vault.pki.weak-ca-key",
+    "vault.transit.weak-cipher",
 ];
 
 /// Parts of a control id that mean the cryptography is quantum-vulnerable.
@@ -119,15 +265,14 @@ pub fn due_under(control: &str, framework: &str) -> Option<Due> {
     if control.starts_with("mail.") {
         return None;
     }
-    let has = |words: &[&str]| words.iter().any(|w| control.contains(w));
-    if has(WRONG_TODAY) {
+    if WRONG_TODAY.contains(&control) {
         return Some(Due {
             framework: f.id,
             fix: Fix::Now,
             by: None,
         });
     }
-    if !has(QUANTUM) {
+    if !QUANTUM.iter().any(|w| control.contains(w)) {
         return None;
     }
     let by = if ScoreCategory::of_control(control) == ScoreCategory::FutureConfidentiality {
@@ -193,6 +338,50 @@ mod tests {
         assert_eq!(d.map(|d| d.fix), Some(Fix::By));
         let d = due_under("tls.kex.no-pq", "pci_dss_4");
         assert_eq!(d.map(|d| d.fix), Some(Fix::Review));
+        // Neither regulation sets a post-quantum date.
+        for review_only in ["apra_cps_234", "dora", "iso_27001", "soc_2", "hipaa"] {
+            assert_eq!(
+                due_under("tls.kex.no-pq", review_only).map(|d| d.fix),
+                Some(Fix::Review),
+                "{review_only}"
+            );
+        }
+    }
+
+    #[test]
+    fn words_inside_an_id_do_not_make_it_due_now() {
+        for f in FRAMEWORKS {
+            // A TLS 1.3 policy that only lacks post-quantum key exchange takes
+            // the framework's post-quantum date, not "now".
+            assert_ne!(
+                due_under("iac.tls.no-pq", f.id).map(|d| d.fix),
+                Some(Fix::Now),
+                "{}",
+                f.id
+            );
+            assert_eq!(
+                due_under("iac.tls.legacy-protocol", f.id).map(|d| d.fix),
+                Some(Fix::Now)
+            );
+            // Lifetime is not weak cryptography today.
+            assert_eq!(due_under("tls.cert.long-lifetime", f.id), None, "{}", f.id);
+            assert_eq!(due_under("k8s.cert-manager.long-lifetime", f.id), None);
+            // An id merely containing a listed word is not listed.
+            assert_eq!(due_under("iac.tls.legacy-policy", f.id), None);
+            assert_eq!(due_under("x.weak", f.id), None);
+        }
+        assert_eq!(
+            due_under("iac.tls.no-pq", "asd_ism").map(|d| (d.fix, d.by)),
+            Some((Fix::By, Some("2030-12-31")))
+        );
+    }
+
+    #[test]
+    fn wrong_today_ids_are_sorted_and_unique() {
+        let mut sorted = WRONG_TODAY.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted, WRONG_TODAY, "keep WRONG_TODAY sorted, each id once");
     }
 
     #[test]
@@ -203,6 +392,36 @@ mod tests {
         assert!(due("mail.dane.mismatch", &ids).is_empty());
         assert!(due("dns.dnssec.unsigned", &ids).is_empty());
         assert!(due("tls.kex.pq-hybrid", &ids).is_empty());
+    }
+
+    #[test]
+    fn soci_follows_the_asd_ism_dates() {
+        let find = |id: &str| FRAMEWORKS.iter().find(|f| f.id == id).copied();
+        let (Some(asd), Some(soci)) = (find("asd_ism"), find("soci")) else {
+            panic!("both frameworks are in the pack");
+        };
+        assert_eq!(
+            (soci.key_exchange_by, soci.signatures_by),
+            (asd.key_exchange_by, asd.signatures_by)
+        );
+        for control in [
+            "tls.kex.no-pq",
+            "tls.cert.quantum-vulnerable",
+            "tls.version.deprecated",
+        ] {
+            let a = due_under(control, "asd_ism").map(|d| (d.fix, d.by));
+            assert_eq!(due_under(control, "soci").map(|d| (d.fix, d.by)), a, "{control}");
+        }
+        assert!(due_under("mail.tls-rpt.missing", "soci").is_none());
+    }
+
+    #[test]
+    fn every_framework_names_its_edition() {
+        let mut ids: Vec<&str> = FRAMEWORKS.iter().map(|f| f.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), FRAMEWORKS.len(), "ids are unique");
+        assert!(FRAMEWORKS.iter().all(|f| !f.edition.is_empty()));
     }
 
     #[test]

@@ -33,6 +33,10 @@ Each group is offered alone in TLS 1.3 with an empty key share, so the server na
 
 TLS 1.2 and earlier: versions SSLv3 to TLS 1.2, every cipher suite and the server's order are enumerated, and the certificate chain and key exchange parameters are read from the plaintext handshake.
 
+## Client certificates (mutual TLS)
+
+Every TLS scan checks whether the server asks for a client certificate during the handshake. TLS 1.2 and earlier send the request in plaintext, so it is read from the suite enumeration with no extra connection. TLS 1.3 encrypts it, so one extra handshake with rustls records it and sends no certificate. The result names the TLS version, the address, the client signature schemes the server accepts and the CA names it lists. A server that requests a certificate and accepts SHA-1 or MD5 client signatures is a finding to fix now. rustls passes on only the schemes TLS 1.3 allows, so SHA-1 and MD5 are read from TLS 1.2 and earlier only. A request with no post-quantum client signature scheme is tracked as blocked, not as a fix: the ML-DSA codes for TLS (0x0904 to 0x0906) come from draft-ietf-tls-mldsa, which is not a published RFC yet. A handshake that fails before the request would arrive is reported as not tested, never as a pass.
+
 ## SSH key exchange
 
 The server's KEXINIT list is read for every method. A key exchange is then completed with russh where it supports the method, checking the server's signature with an Ed25519 or ECDSA host key.
@@ -64,5 +68,5 @@ The server's KEXINIT list is read for every method. A key exchange is then compl
 
 - QUIC and HTTP/3
 - The leg from a CDN or load balancer to the origin server, unless the origin is scanned itself
-- Client certificate (mutual TLS) requirements
+- Client certificate requests made after the handshake, such as TLS 1.3 post-handshake auth or TLS 1.2 renegotiation for one URL path
 - Post-quantum SSH host keys: none are standard yet; host keys are read and listed

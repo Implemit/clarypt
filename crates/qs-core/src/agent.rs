@@ -36,6 +36,11 @@ pub const PATH_CODE_RESULT: &str = "/v1/agent/code/result";
 pub const PATH_KEY: &str = "/v1/agent/key";
 /// The signed path an agent calls when it is removed from its machine.
 pub const PATH_LEAVE: &str = "/v1/agent/leave";
+/// The signed path an agent sends Kubernetes cluster cryptography discovery to.
+pub const PATH_K8S: &str = "/v1/agent/k8s";
+/// The signed path an agent sends what it read from Active Directory
+/// Certificate Services (AD CS) to.
+pub const PATH_ADCS: &str = "/v1/agent/adcs";
 
 const DOMAIN: &str = "clarypt-agent-request-v1";
 
@@ -193,6 +198,132 @@ pub enum CodeOutcome {
     Failed {
         message: String,
     },
+}
+
+/// One cryptographic finding detected by the agent inside a Kubernetes cluster.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct K8sFindingInput {
+    pub control: String,
+    pub severity: crate::finding::Severity,
+    pub title: String,
+    #[serde(default)]
+    pub items: Vec<String>,
+    pub fix: String,
+}
+
+/// One Kubernetes resource carrying TLS, certificate, issuer, or mTLS posture metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct K8sResourceInput {
+    pub cluster: String,
+    pub namespace: Option<String>,
+    pub kind: String,
+    pub name: String,
+    #[serde(default)]
+    pub details: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub findings: Vec<K8sFindingInput>,
+}
+
+/// Batch of Kubernetes cluster cryptography resources discovered by one agent pass.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct K8sReport {
+    pub cluster: String,
+    #[serde(default)]
+    pub resources: Vec<K8sResourceInput>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct K8sReportResponse {
+    pub resources: usize,
+    pub findings: usize,
+}
+
+/// One enterprise certification authority as an agent read it from Active
+/// Directory (a `pKIEnrollmentService` object and its `cACertificate`). The
+/// first four fields are also what a hand-made AD CS snapshot gives.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdcsCa {
+    pub name: String,
+    /// `RSA`, `ECDSA_P256`, `DSA` and so on; empty when not known.
+    pub key_algorithm: String,
+    /// 0 when not known.
+    pub key_bits: u32,
+    /// The hash in the CA certificate's own signature, such as `sha256`.
+    pub signature_hash: String,
+    #[serde(default)]
+    pub subject: String,
+    #[serde(default)]
+    pub dns_host_name: Option<String>,
+    /// Whether the CA certificate signs itself (a root).
+    #[serde(default)]
+    pub self_signed: Option<bool>,
+    /// End of the CA certificate's validity, RFC 3339.
+    #[serde(default)]
+    pub not_after: Option<String>,
+    /// The templates this CA issues from (`certificateTemplates`).
+    #[serde(default)]
+    pub templates: Vec<String>,
+}
+
+/// One certificate template as an agent read it from Active Directory. The
+/// first five fields are also what a hand-made AD CS snapshot gives.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdcsTemplate {
+    pub name: String,
+    /// `RSA`, `ECDSA_P256`, `DSA` and so on; empty when not known.
+    pub key_algorithm: String,
+    /// `msPKI-Minimal-Key-Size`; 0 when not known.
+    pub minimum_key_size: u32,
+    /// `pKIExpirationPeriod` in days; 0 when not known.
+    pub validity_days: u32,
+    /// The hash clients sign requests with (`msPKI-Hash-Algorithm`, schema
+    /// version 3 and later); empty when the template does not set one.
+    pub hash_algorithm: String,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub oid: Option<String>,
+    #[serde(default)]
+    pub schema_version: u32,
+    /// Where the key algorithm came from: `cng` (schema 3 and later) or
+    /// `csp` (the legacy providers in `pKIDefaultCSPs`).
+    #[serde(default)]
+    pub key_algorithm_source: Option<String>,
+    #[serde(default)]
+    pub extended_key_usages: Vec<String>,
+    /// `CT_FLAG_ENROLLEE_SUPPLIES_SUBJECT` in `msPKI-Certificate-Name-Flag`.
+    #[serde(default)]
+    pub enrollee_supplies_subject: bool,
+    /// `CT_FLAG_PEND_ALL_REQUESTS` in `msPKI-Enrollment-Flag`.
+    #[serde(default)]
+    pub manager_approval: bool,
+    /// `msPKI-RA-Signature`.
+    #[serde(default)]
+    pub authorized_signatures: u32,
+    /// Whether an enterprise CA issues from it. `None` when not known.
+    #[serde(default)]
+    pub published: Option<bool>,
+}
+
+/// What one agent pass read from the AD CS objects of one forest.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdcsReport {
+    /// DNS name of the forest root domain, such as `corp.example.com`.
+    pub forest: String,
+    /// The domain controller the agent read from.
+    pub server: String,
+    /// False when a search stopped early, so absent items prove nothing.
+    pub complete: bool,
+    #[serde(default)]
+    pub cas: Vec<AdcsCa>,
+    #[serde(default)]
+    pub templates: Vec<AdcsTemplate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdcsReportResponse {
+    pub resources: usize,
+    pub findings: usize,
 }
 
 #[cfg(test)]

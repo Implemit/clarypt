@@ -818,6 +818,7 @@ mod tests {
                     preference: Preference::Server,
                     stopped_by: None,
                     chains: Vec::new(),
+                    certificate_request: None,
                 },
                 SuiteScan {
                     version: TlsVersion::Tls12,
@@ -825,6 +826,7 @@ mod tests {
                     preference: Preference::Server,
                     stopped_by: None,
                     chains: Vec::new(),
+                    certificate_request: None,
                 },
             ],
             groups: vec![
@@ -880,6 +882,7 @@ mod tests {
             family: None,
             no_route: false,
             chains: Vec::new(),
+            client_auth: Vec::new(),
             errors: Vec::new(),
         }
     }

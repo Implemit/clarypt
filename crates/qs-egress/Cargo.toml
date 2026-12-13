@@ -13,6 +13,10 @@ readme.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Tests only: lets a policy reach a mock server on 127.0.0.1. Never in a release build.
+test-loopback = []
+
 [dependencies]
 hickory-resolver = { version = "0.26.4", features = ["dnssec-aws-lc-rs"] }
 ipnet = "2.12.3"

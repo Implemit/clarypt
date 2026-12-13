@@ -21,8 +21,9 @@ pub struct Policy {
     pub max_body_bytes: usize,
     pub connect_timeout: Duration,
     pub request_timeout: Duration,
-    /// Test servers bind to loopback. Never set outside unit tests.
-    #[cfg(test)]
+    /// Test servers bind to loopback. Never set outside tests: only unit tests
+    /// and builds with the `test-loopback` feature (dev-dependencies) have it.
+    #[cfg(any(test, feature = "test-loopback"))]
     pub(crate) test_allow: Vec<IpNet>,
 }
 
@@ -37,7 +38,7 @@ impl Policy {
             max_body_bytes: 2 * 1024 * 1024,
             connect_timeout: Duration::from_secs(5),
             request_timeout: Duration::from_secs(20),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-loopback"))]
             test_allow: Vec::new(),
         }
     }
@@ -61,6 +62,17 @@ impl Policy {
         })
     }
 
+    /// Let a test reach a mock server on 127.0.0.1 over plain HTTP. Only in
+    /// builds with the `test-loopback` feature, which only dev-dependencies
+    /// turn on: release builds cannot call it.
+    #[cfg(feature = "test-loopback")]
+    pub fn allow_test_loopback(&mut self) {
+        if let Ok(net) = "127.0.0.1/32".parse() {
+            self.test_allow.push(net);
+        }
+        self.allow_plain_http = true;
+    }
+
     pub fn check(&self, ip: IpAddr) -> Result<(), EgressError> {
         let Some(reason) = classify(ip) else {
             if self.public {
@@ -71,7 +83,7 @@ impl Policy {
                 reason: ForbiddenReason::Public,
             });
         };
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-loopback"))]
         if self.test_allow.iter().any(|n| n.contains(&ip)) {
             return Ok(());
         }

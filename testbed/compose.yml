@@ -26,6 +26,14 @@ services:
         ipv4_address: 172.30.77.11
     healthcheck: *port443
 
+  tls-mtls:
+    build: ./tls
+    command: ["mtls"]
+    networks:
+      scan:
+        ipv4_address: 172.30.77.12
+    healthcheck: *port443
+
   ssh-modern:
     build: ./ssh
     command: ["modern"]

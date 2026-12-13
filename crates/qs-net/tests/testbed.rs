@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use clarypt_core::{EvidenceState, FindingClass, TlsVersion};
 use clarypt_egress::Policy;
+use clarypt_net::mtls::ClientCertState;
 use clarypt_net::{
     Finding, IpFamily, TlsOptions, confirm_ssh, ike_findings, probe_ssh, scan_tls, scan_tls_legs,
     ssh_findings, tls_findings,
@@ -17,6 +18,7 @@ use clarypt_tls::Starttls;
 
 const TLS_MODERN: &str = "172.30.77.10";
 const TLS_LEGACY: &str = "172.30.77.11";
+const TLS_MTLS: &str = "172.30.77.12";
 const SSH_MODERN: &str = "172.30.77.20";
 const SSH_LEGACY: &str = "172.30.77.21";
 const MYSQL: &str = "172.30.77.30";
@@ -88,6 +90,67 @@ async fn tls_modern_completes_hybrid_and_has_nothing_to_fix() -> TestResult {
     // The testbed certificate is self-signed, so no public store vouches for it.
     assert_eq!(real, ["tls.cert.untrusted"], "unexpected findings");
     assert!(controls(&f).contains(&"tls.cert.quantum-vulnerable"));
+    // No client certificate is asked for, and that is recorded, not skipped.
+    assert_eq!(r.client_auth.len(), 1);
+    assert_eq!(r.client_auth[0].state, ClientCertState::NotRequested);
+    Ok(())
+}
+
+#[tokio::test]
+async fn tls_mtls_request_is_read_on_tls12_and_tls13() -> TestResult {
+    if !enabled() {
+        return Ok(());
+    }
+    let r = scan_tls(&policy()?, TLS_MTLS, &opts()).await;
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert!(r.supports(TlsVersion::Tls13) && r.supports(TlsVersion::Tls12));
+    let leg = |v: &str| {
+        r.client_auth
+            .iter()
+            .find(|m| m.tls_version == v)
+            .ok_or_else(|| format!("no {v} result in {:?}", r.client_auth))
+    };
+
+    // TLS 1.3: read through the rustls handshake, which sees only schemes TLS 1.3 allows.
+    let t13 = leg("TLS 1.3")?;
+    assert_eq!(t13.state, ClientCertState::Requested, "{t13:?}");
+    assert!(t13.parsed);
+    assert_eq!(t13.addr.map(|a| a.ip().to_string()).as_deref(), Some(TLS_MTLS));
+    assert!(
+        t13.signature_schemes
+            .iter()
+            .any(|s| s == "ecdsa_secp256r1_sha256"),
+        "{t13:?}"
+    );
+    assert!(!t13.accepts_weak_signature, "{t13:?}");
+    assert_eq!(t13.ca_names, ["CN=Testbed-Client-CA"]);
+
+    // TLS 1.2: read whole from the plaintext flight.
+    let t12 = leg("TLS 1.2")?;
+    assert_eq!(t12.state, ClientCertState::Requested, "{t12:?}");
+    assert!(
+        t12.signature_schemes.iter().any(|s| s == "rsa_pkcs1_sha1"),
+        "{t12:?}"
+    );
+    assert!(
+        t12.signature_schemes
+            .iter()
+            .any(|s| s == "ecdsa_secp256r1_sha256"),
+        "{t12:?}"
+    );
+    assert!(t12.accepts_weak_signature);
+    assert!(!t12.offers_pq_signature);
+    assert_eq!(t12.ca_names, ["CN=Testbed-Client-CA"]);
+
+    let f = tls_findings(&r);
+    let find = |c: &str| f.iter().find(|x| x.control == c);
+    let weak = find("mtls.client.weak-sig-alg").ok_or("no weak client signature finding")?;
+    assert_eq!(weak.class, FindingClass::FixNow);
+    assert_eq!(weak.items, ["rsa_pkcs1_sha1 (TLS 1.2)"]);
+    let no_pq = find("mtls.client.no-pq-sig-alg").ok_or("no post-quantum finding")?;
+    assert_eq!(no_pq.class, FindingClass::EcosystemBlocked);
+    assert_eq!(no_pq.items.len(), 2, "{:?}", no_pq.items);
+    assert!(find("mtls.client.unconstrained-ca-list").is_none());
     Ok(())
 }
 
@@ -160,9 +223,14 @@ async fn mysql_upgrades_to_tls_after_the_greeting() -> TestResult {
     assert!(!r.certificates.is_empty());
     // MySQL sets its own key exchange groups, so no hybrid group is offered
     // even on OpenSSL 3.5. The certificate is the image's own self-signed one.
+    // MySQL asks every client for a certificate it does not require, and names no CA.
     assert_eq!(
         fix_now(&tls_findings(&r)),
-        ["tls.kex.no-pq", "tls.cert.untrusted"]
+        [
+            "tls.kex.no-pq",
+            "tls.cert.untrusted",
+            "mtls.client.unconstrained-ca-list"
+        ]
     );
     Ok(())
 }

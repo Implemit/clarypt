@@ -1,5 +1,5 @@
 #!/bin/sh
-# Usage: entrypoint.sh modern|legacy
+# Usage: entrypoint.sh modern|legacy|mtls
 set -eu
 cd /tmp
 case "${1:-}" in
@@ -22,8 +22,20 @@ case "${1:-}" in
     exec openssl s_server -quiet -accept 443 -cert cert.pem -key key.pem -cert_chain ca.pem \
       -tls1 -cipher 'ALL:@SECLEVEL=0' -www
     ;;
+  mtls)
+    # TLS 1.2 and 1.3. Asks for a client certificate but does not require one,
+    # names a test client CA, and accepts SHA-1 client signatures on TLS 1.2.
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+      -keyout key.pem -out cert.pem -days 30 -subj /CN=tls-mtls.testbed \
+      -addext subjectAltName=DNS:tls-mtls.testbed 2>/dev/null
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+      -keyout client-ca.key -out client-ca.pem -days 30 -subj /CN=Testbed-Client-CA 2>/dev/null
+    exec openssl s_server -quiet -accept 443 -cert cert.pem -key key.pem \
+      -no_tls1 -no_tls1_1 -verify 1 -CAfile client-ca.pem -cipher 'DEFAULT:@SECLEVEL=0' \
+      -client_sigalgs 'RSA+SHA1:ECDSA+SHA256:RSA-PSS+SHA256:ed25519' -www
+    ;;
   *)
-    echo "usage: entrypoint.sh modern|legacy" >&2
+    echo "usage: entrypoint.sh modern|legacy|mtls" >&2
     exit 2
     ;;
 esac

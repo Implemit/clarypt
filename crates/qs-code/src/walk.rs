@@ -9,6 +9,7 @@ use ast_grep_language::SupportLang;
 use ignore::WalkBuilder;
 
 use crate::deps::{self, Manifest};
+use crate::iac;
 use crate::rules::Rules;
 use crate::{CodeScan, KeyInCode, Use};
 
@@ -149,7 +150,8 @@ pub(crate) fn scan(rules: &Rules, roots: &[&Path], limits: &Limits) -> CodeScan 
                 .is_some_and(|e| KEY_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()));
             let lang = SupportLang::from_path(path).filter(|_| !name.ends_with(".min.js"));
             let manifest = Manifest::of(&name);
-            if lang.is_none() && !key_file && manifest.is_none() {
+            let maybe_iac = iac::maybe_iac_path(path);
+            if lang.is_none() && !key_file && manifest.is_none() && !maybe_iac {
                 continue;
             }
             if out.coverage.files_seen >= limits.max_files {
@@ -182,6 +184,9 @@ pub(crate) fn scan(rules: &Rules, roots: &[&Path], limits: &Limits) -> CodeScan 
                 out.dependencies.extend(deps::read(kind, &text, &shown_path));
                 continue;
             }
+            if let Some(kind) = iac::detect_kind(path, &text) {
+                out.iac_findings.extend(iac::scan_file(kind, &shown_path, &text));
+            }
             for (line, label) in private_keys(&text) {
                 out.keys.push(KeyInCode {
                     path: shown_path.clone(),
@@ -211,6 +216,8 @@ pub(crate) fn scan(rules: &Rules, roots: &[&Path], limits: &Limits) -> CodeScan 
     out.keys.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
     out.dependencies
         .sort_by(|a, b| (&a.name, &a.path, a.line).cmp(&(&b.name, &b.path, b.line)));
+    out.iac_findings
+        .sort_by(|a, b| (&a.path, a.line, &a.rule).cmp(&(&b.path, b.line, &b.rule)));
     out
 }
 

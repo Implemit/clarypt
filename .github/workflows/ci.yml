@@ -47,12 +47,16 @@ jobs:
         run: |
           cargo clippy -p clarypt --features openssl --all-targets --locked
           cargo test -p clarypt-tls --features openssl --locked
-      - name: CBOM matches the CycloneDX 1.6 schema
+      - name: CBOM matches the CycloneDX 1.6 and 1.7 schemas
         run: |
-          CLARYPT_CBOM_SAMPLE="$RUNNER_TEMP/sample.cbom.json" cargo test -p clarypt-net --locked cbom
+          CLARYPT_CBOM_SAMPLE="$RUNNER_TEMP/sample.cbom.json" CLARYPT_CBOM17_SAMPLE="$RUNNER_TEMP/sample17.cbom.json" \
+            cargo test -p clarypt-net --locked cbom
           pipx run check-jsonschema==0.33.0 \
             --schemafile https://raw.githubusercontent.com/CycloneDX/specification/1.6/schema/bom-1.6.schema.json \
             "$RUNNER_TEMP/sample.cbom.json"
+          pipx run check-jsonschema==0.33.0 \
+            --schemafile https://raw.githubusercontent.com/CycloneDX/specification/1.7/schema/bom-1.7.schema.json \
+            "$RUNNER_TEMP/sample17.cbom.json"
           CLARYPT_CODE_CBOM_SAMPLE="$RUNNER_TEMP/code.cbom.json" CLARYPT_CODE_DEPS_CBOM_SAMPLE="$RUNNER_TEMP/deps.cbom.json" \
             cargo test -p clarypt-code --locked --test code
           pipx run check-jsonschema==0.33.0 \
@@ -75,7 +79,7 @@ jobs:
           rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Start the testbed
-        run: docker compose -f testbed/compose.yml up -d --build --wait tls-modern tls-legacy ssh-modern ssh-legacy mysql rdp ike-modern ike-legacy smtp ldap pg-tls
+        run: docker compose -f testbed/compose.yml up -d --build --wait tls-modern tls-legacy tls-mtls ssh-modern ssh-legacy mysql rdp ike-modern ike-legacy smtp ldap pg-tls
       - name: Scan the testbed
         run: CLARYPT_TESTBED=1 cargo test -p clarypt-net --features openssl --locked --test testbed
       - name: Testbed logs
@@ -139,8 +143,9 @@ jobs:
           fi
       - name: Outbound network only through qs-egress
         run: |
-          offenders=$(grep -rln --include='*.rs' -E 'reqwest::Client::(new|builder)|TcpStream::connect' crates \
-            | grep -v '^crates/qs-egress/' || true)
+          offenders=$(grep -rln --include='*.rs' -E 'reqwest::Client::(new|builder)|TcpStream::connect|UdpSocket::(bind|connect)' crates \
+            | grep -v '^crates/qs-egress/' \
+            || true)
           if [ -n "$offenders" ]; then
             echo "Outbound connections must go through qs-egress:" >&2
             echo "$offenders" >&2

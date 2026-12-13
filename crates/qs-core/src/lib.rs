@@ -11,6 +11,9 @@ pub mod cyclonedx;
 pub mod evidence;
 pub mod finding;
 pub mod framework;
+pub mod offline;
+pub mod pci;
+pub mod policy;
 pub mod score;
 pub mod ssh;
 pub mod suite;
@@ -33,3 +36,37 @@ pub use tls::{NamedGroup, TlsVersion};
 /// as text and read back through their table, never borrowed from the input.
 /// (Serde treats a field written as `&'static str` as borrowed from what it reads.)
 pub type TableName = &'static str;
+
+/// Priority tier for "Harvest Now, Decrypt Later" (Mosca's Theorem) risk
+/// based on data sensitivity and secrecy retention horizon.
+pub fn hndl_priority(sensitivity: Option<&str>, retention_years: Option<i16>) -> Option<&'static str> {
+    let years = retention_years.unwrap_or(0);
+    match sensitivity {
+        Some("critical") => Some("urgent"),
+        Some("high") if years >= 10 => Some("urgent"),
+        Some("high") => Some("elevated"),
+        Some("moderate") if years >= 10 => Some("elevated"),
+        Some(_) => Some("standard"),
+        None if retention_years.is_some() => Some("standard"),
+        None => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::hndl_priority;
+
+    #[test]
+    fn hndl_priority_ranks_sensitivity_and_retention() {
+        assert_eq!(hndl_priority(None, None), None);
+        assert_eq!(hndl_priority(Some("low"), Some(1)), Some("standard"));
+        assert_eq!(hndl_priority(None, Some(20)), Some("standard"));
+        assert_eq!(hndl_priority(Some("moderate"), Some(5)), Some("standard"));
+        assert_eq!(hndl_priority(Some("moderate"), Some(10)), Some("elevated"));
+        assert_eq!(hndl_priority(Some("high"), Some(5)), Some("elevated"));
+        assert_eq!(hndl_priority(Some("high"), None), Some("elevated"));
+        assert_eq!(hndl_priority(Some("high"), Some(10)), Some("urgent"));
+        assert_eq!(hndl_priority(Some("critical"), None), Some("urgent"));
+        assert_eq!(hndl_priority(Some("critical"), Some(1)), Some("urgent"));
+    }
+}

@@ -17,6 +17,8 @@ allow = [
   "Zlib",
   "CDLA-Permissive-2.0",
   "OpenSSL",
+  # The closed-source platform crates (root LICENSE). No dependency carries it.
+  "LicenseRef-Implemit-Proprietary",
 ]
 
 [bans]

@@ -56,9 +56,13 @@ impl ScoreCategory {
             || control.starts_with("ike.kex.pq-not-preferred")
             || control.ends_with(".no-pq")
             || control == "aws.kms.encryption-quantum-vulnerable"
+            || control == "gcp.kms.encryption-quantum-vulnerable"
+            || control == "vault.transit.quantum-vulnerable-key"
+            || control == "binary.crypto.no-pq-library"
             || control.starts_with("azure.keyvault.")
             || control.starts_with("code.kex.")
             || control.starts_with("code.library.")
+            || control == "iac.key.quantum-vulnerable"
         {
             Self::FutureConfidentiality
         } else if control.starts_with("tls.cert.")
@@ -69,8 +73,16 @@ impl ScoreCategory {
             || control.starts_with("aws.acm.")
             || control.starts_with("aws.iam-cert.")
             || control == "aws.kms.signing-quantum-vulnerable"
+            || control.starts_with("gcp.cert.")
+            || control == "gcp.kms.signing-quantum-vulnerable"
             || control.starts_with("entra.certificate.")
             || control.starts_with("code.signature.")
+            || control == "k8s.cert-manager.weak-key"
+            || control.starts_with("vault.pki.")
+            || control.starts_with("adcs.")
+            || control.starts_with("mtls.client.")
+            || control == "cloudflare.cert.quantum-vulnerable"
+            || control == "binary.crypto.embedded-key"
         {
             Self::Authenticity
         } else {

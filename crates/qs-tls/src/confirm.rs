@@ -104,10 +104,7 @@ pub async fn confirm_group(t: &Target<'_>, group: u16) -> Result<Confirmation, C
         kx_groups: vec![kx],
         ..default_provider()
     };
-    let capture = Arc::new(Capture {
-        algs: provider.signature_verification_algorithms,
-        seen: Mutex::new(Seen::default()),
-    });
+    let capture = Capture::new(provider.signature_verification_algorithms);
     let config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .dangerous()
@@ -170,12 +167,19 @@ struct Seen {
 /// Records the chain and checks the handshake signature, but accepts any
 /// certificate: this connection carries no data and exists only to gather evidence.
 #[derive(Debug)]
-struct Capture {
+pub(crate) struct Capture {
     algs: WebPkiSupportedAlgorithms,
     seen: Mutex<Seen>,
 }
 
 impl Capture {
+    pub(crate) fn new(algs: WebPkiSupportedAlgorithms) -> Arc<Self> {
+        Arc::new(Self {
+            algs,
+            seen: Mutex::new(Seen::default()),
+        })
+    }
+
     fn record_signature(&self, scheme: SignatureScheme, verified: Option<bool>) {
         if let Ok(mut s) = self.seen.lock() {
             s.scheme = Some(u16::from(scheme));

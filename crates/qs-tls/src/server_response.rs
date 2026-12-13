@@ -56,7 +56,8 @@ pub struct LegacyFlight {
     pub certificates: Vec<Vec<u8>>,
     /// Raw ServerKeyExchange body; its layout depends on the suite's key exchange.
     pub server_key_exchange: Option<Vec<u8>>,
-    pub certificate_request: bool,
+    /// Raw CertificateRequest body: the server asks for a client certificate.
+    pub certificate_request: Option<Vec<u8>>,
     pub stapled_ocsp: bool,
 }
 
@@ -154,7 +155,7 @@ pub fn parse_server_flight(input: &[u8]) -> Result<Parse, DecodeError> {
                 (_, None) => return Err(DecodeError::Malformed("first message is not ServerHello")),
                 (HS_CERTIFICATE, Some(_)) => legacy.certificates = parse_certificates(body)?,
                 (HS_SERVER_KEY_EXCHANGE, Some(_)) => legacy.server_key_exchange = Some(body.to_vec()),
-                (HS_CERTIFICATE_REQUEST, Some(_)) => legacy.certificate_request = true,
+                (HS_CERTIFICATE_REQUEST, Some(_)) => legacy.certificate_request = Some(body.to_vec()),
                 (HS_CERTIFICATE_STATUS, Some(_)) => legacy.stapled_ocsp = true,
                 (HS_SERVER_HELLO_DONE, Some(sh)) => {
                     return Ok(Parse::Done(ServerResponse::Hello {
@@ -339,6 +340,7 @@ mod tests {
         let mut flight = sh;
         flight.extend_from_slice(&handshake(11, &certs));
         flight.extend_from_slice(&handshake(12, &[3, 0, 0x17, 1, 4]));
+        flight.extend_from_slice(&handshake(13, &[1, 1, 0, 2, 0x02, 0x01, 0, 0]));
         flight.extend_from_slice(&handshake(14, &[]));
         let (a, b) = flight.split_at(flight.len() / 2);
         let mut bytes = record(22, a);
@@ -353,6 +355,10 @@ mod tests {
                 assert_eq!(hello.version, Some(TlsVersion::Tls12));
                 assert_eq!(l.certificates.len(), 2);
                 assert_eq!(l.server_key_exchange.as_deref(), Some(&[3, 0, 0x17, 1, 4][..]));
+                assert_eq!(
+                    l.certificate_request.as_deref(),
+                    Some(&[1, 1, 0, 2, 0x02, 0x01, 0, 0][..])
+                );
             }
             other => panic!("expected TLS 1.2 flight, got {other:?}"),
         }
