@@ -32,4 +32,5 @@ tokio = { version = "1.54.1", features = ["net", "time", "io-util", "rt", "sync"
 openssl = ["clarypt-tls/openssl"]
 
 [dev-dependencies]
+clarypt-egress = { path = "../qs-egress", version = "0.2.0", features = ["test-loopback"] }
 tokio = { version = "1.54.1", features = ["rt", "macros"] }

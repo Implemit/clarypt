@@ -10,7 +10,7 @@ use std::time::Duration;
 use clarypt_egress::dns::{Dns, DnsError, Mx, Srv};
 use clarypt_egress::{HttpClient, Policy};
 use clarypt_tls::Starttls;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// More names than this from CT are cut, and the cut is reported.
@@ -18,12 +18,12 @@ pub const CT_MAX_NAMES: usize = 1000;
 /// Address lookups run at most this many at a time.
 const LOOKUPS_AT_ONCE: usize = 16;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Candidate {
     pub host: String,
     pub port: u16,
     /// e.g. `https`, `smtp`, `imaps`.
-    pub service: &'static str,
+    pub service: String,
     /// The plaintext opening a scan runs first, if any.
     pub starttls: Option<Starttls>,
     /// The scanner can test this service.
@@ -37,7 +37,7 @@ pub struct Candidate {
     pub resolves: Option<bool>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SourceState {
     Found,
@@ -47,14 +47,14 @@ pub enum SourceState {
     Skipped,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceResult {
     pub source: String,
     pub state: SourceState,
     pub detail: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Discovery {
     pub domain: String,
     pub candidates: Vec<Candidate>,
@@ -166,7 +166,7 @@ impl Builder {
             .or_insert_with(|| Candidate {
                 host,
                 port,
-                service,
+                service: service.into(),
                 starttls,
                 supported,
                 sources: Vec::new(),

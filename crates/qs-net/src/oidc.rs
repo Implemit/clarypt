@@ -11,7 +11,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use clarypt_core::QuantumStatus;
 use clarypt_egress::{HttpClient, Policy};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 const BODY_MAX_BYTES: usize = 1024 * 1024;
@@ -20,14 +20,18 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 /// Members that only a private or secret key has (RFC 7518 §6, ML-DSA `priv`).
 const PRIVATE_MEMBERS: [&str; 8] = ["d", "p", "q", "dp", "dq", "qi", "k", "priv"];
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+fn fixed_active_use() -> &'static str {
+    "unknown"
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JwkCert {
     pub subject: String,
     /// Unix seconds.
     pub not_after: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JwkView {
     pub kid: Option<String>,
     pub kty: String,
@@ -44,6 +48,7 @@ pub struct JwkView {
     pub private_members: Vec<String>,
     pub cert: Option<JwkCert>,
     /// Always `unknown`: publication does not show use.
+    #[serde(skip_deserializing, default = "fixed_active_use")]
     pub active_use: &'static str,
 }
 
@@ -63,14 +68,14 @@ impl JwkView {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Discovery {
     pub issuer: Option<String>,
     pub jwks_uri: Option<String>,
     pub id_token_signing_alg_values_supported: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OidcPosture {
     /// The issuer asked for, when discovery was used.
     pub issuer: Option<String>,

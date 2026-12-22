@@ -12,7 +12,12 @@ use serde::Deserialize;
 
 use crate::names::{self, Alg, Context};
 
-const PACKS: [(&str, &str); 5] = [
+const PACKS: [(&str, &str); 10] = [
+    ("c", include_str!("../rules/c.yml")),
+    ("cpp", include_str!("../rules/cpp.yml")),
+    ("rust", include_str!("../rules/rust.yml")),
+    ("ruby", include_str!("../rules/ruby.yml")),
+    ("php", include_str!("../rules/php.yml")),
     ("java", include_str!("../rules/java.yml")),
     ("csharp", include_str!("../rules/csharp.yml")),
     ("go", include_str!("../rules/go.yml")),
@@ -154,7 +159,24 @@ mod tests {
     #[test]
     fn every_pack_loads() {
         let rules = Rules::builtin().unwrap_or_else(|e| panic!("{e}"));
-        // Java 11, C# 16, Go 14, Python 15, JavaScript 14 run three times.
-        assert_eq!(rules.len(), 11 + 16 + 14 + 15 + 14 * 3);
+        let expected = [
+            (SupportLang::C, 5),
+            (SupportLang::Cpp, 5),
+            (SupportLang::Rust, 4),
+            (SupportLang::Ruby, 4),
+            (SupportLang::Php, 3),
+            (SupportLang::Java, 11),
+            (SupportLang::CSharp, 16),
+            (SupportLang::Go, 14),
+            (SupportLang::Python, 15),
+            (SupportLang::JavaScript, 14),
+            (SupportLang::TypeScript, 14),
+            (SupportLang::Tsx, 14),
+        ];
+        for (lang, count) in expected {
+            let loaded = rules.rules.iter().filter(|r| r.config.language == lang).count();
+            assert_eq!(loaded, count, "{lang:?}");
+        }
+        assert_eq!(rules.len(), expected.iter().map(|(_, n)| n).sum::<usize>());
     }
 }

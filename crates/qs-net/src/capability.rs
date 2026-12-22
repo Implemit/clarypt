@@ -51,7 +51,7 @@ pub struct Matrix {
 }
 
 pub const NOT_ASSESSED: &[&str] = &[
-    "QUIC and HTTP/3",
+    "The TLS handshake in QUIC and HTTP/3, including key exchange and certificates: clarypt scan --quic lists only the QUIC versions a server offers",
     "The leg from a CDN or load balancer to the origin server, unless the origin is scanned itself",
     "Client certificate requests made after the handshake, such as TLS 1.3 post-handshake auth or TLS 1.2 renegotiation for one URL path",
     "Post-quantum SSH host keys: none are standard yet; host keys are read and listed",

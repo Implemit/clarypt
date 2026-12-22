@@ -1,0 +1,34 @@
+id: ruby-md5
+language: ruby
+rule:
+  any:
+    - pattern: Digest::MD5.hexdigest($$$)
+    - pattern: Digest::MD5.new
+metadata:
+  algorithm: MD5
+---
+id: ruby-sha-1
+language: ruby
+rule:
+  any:
+    - pattern: Digest::SHA1.hexdigest($$$)
+    - pattern: Digest::SHA1.new
+metadata:
+  algorithm: SHA-1
+---
+id: ruby-rsa
+language: ruby
+rule:
+  any:
+    - pattern: OpenSSL::PKey::RSA.new($$$)
+    - pattern: OpenSSL::PKey::RSA.generate($$$)
+metadata:
+  algorithm: RSA
+---
+id: ruby-dsa
+language: ruby
+rule:
+  any:
+    - pattern: OpenSSL::PKey::DSA.new($$$)
+metadata:
+  algorithm: DSA

@@ -10,8 +10,8 @@ use clarypt_core::{EvidenceState, TlsVersion};
 use clarypt_egress::Policy;
 use clarypt_tls::trust::TrustResult;
 use clarypt_tls::{
-    CertSummary, GroupOutcome, Limits, Starttls, SuiteScan, Target, VersionResult, VersionSupport,
-    confirm_group, confirmable, enumerate_suites, probe_groups, probe_versions, summarise,
+    CertSummary, GroupOutcome, GroupResult, Limits, Refusal, Starttls, SuiteScan, Target, VersionResult,
+    VersionSupport, confirm_group, confirmable, enumerate_suites, probe_groups, probe_versions, summarise,
 };
 use serde::{Deserialize, Serialize};
 
@@ -222,16 +222,102 @@ impl IpFamily {
     }
 }
 
+/// Only fixed stage names and elapsed times may leave the scanner for logs.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum TlsStage {
+    Resolve,
+    Versions,
+    Suites,
+    ClientAuth,
+    Groups,
+    Certificates,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct TimedTls {
+    pub stages_ms: Vec<(TlsStage, u64)>,
+    pub result: TimedResult,
+}
+
+/// Never score an unfinished report. Only keep positive evidence from completed work.
+#[derive(Debug, Serialize, Deserialize)]
+pub enum TimedResult {
+    Finished(Vec<TlsReport>),
+    Timeout(Vec<TlsVersion>),
+}
+
+struct Progress {
+    started: tokio::time::Instant,
+    stage: TlsStage,
+    timings: Vec<(TlsStage, u64)>,
+    confirmed: Vec<TlsVersion>,
+    inconclusive_groups: bool,
+}
+
+impl Progress {
+    fn record(&mut self) {
+        let now = tokio::time::Instant::now();
+        self.timings
+            .push((self.stage, (now - self.started).as_millis() as u64));
+        self.started = now;
+    }
+
+    fn enter(&mut self, stage: TlsStage) {
+        self.record();
+        self.stage = stage;
+    }
+}
+
+async fn with_budget(budget: Duration, scan: impl AsyncFnOnce(&mut Progress) -> Vec<TlsReport>) -> TimedTls {
+    let mut progress = Progress {
+        started: tokio::time::Instant::now(),
+        stage: TlsStage::Resolve,
+        timings: Vec::new(),
+        confirmed: Vec::new(),
+        inconclusive_groups: false,
+    };
+    let result = tokio::time::timeout(budget, scan(&mut progress)).await;
+    progress.record();
+    TimedTls {
+        stages_ms: progress.timings,
+        result: match result {
+            Ok(legs) if !progress.inconclusive_groups => TimedResult::Finished(legs),
+            _ => {
+                progress.confirmed.sort_unstable();
+                progress.confirmed.dedup();
+                TimedResult::Timeout(progress.confirmed)
+            }
+        },
+    }
+}
+
+/// One wall-clock budget covers resolution and both address families.
+pub async fn timed_tls(policy: &Policy, host: &str, opts: &TlsOptions, budget: Duration) -> TimedTls {
+    with_budget(budget, async |progress| {
+        scan_legs(policy, host, opts, Some(progress)).await
+    })
+    .await
+}
+
 /// Scan each address family as its own leg: the first IPv4 and the first IPv6
 /// address the name resolves to, each pinned for every connection of its leg. An IP
 /// literal, or a pinned address in `opts`, is one leg.
 pub async fn scan_tls_legs(policy: &Policy, host: &str, opts: &TlsOptions) -> Vec<TlsReport> {
+    scan_legs(policy, host, opts, None).await
+}
+
+async fn scan_legs(
+    policy: &Policy,
+    host: &str,
+    opts: &TlsOptions,
+    mut progress: Option<&mut Progress>,
+) -> Vec<TlsReport> {
     if opts.address.is_some() || !is_dns_name(host.trim_start_matches('[').trim_end_matches(']')) {
-        return vec![scan_tls(policy, host, opts).await];
+        return vec![scan_leg(policy, host, opts, progress).await];
     }
     let Ok(addrs) = clarypt_egress::resolve_all(policy, host, opts.port).await else {
         // Records the resolution error the usual way.
-        return vec![scan_tls(policy, host, opts).await];
+        return vec![scan_leg(policy, host, opts, progress).await];
     };
     let mut legs = Vec::new();
     for family in [IpFamily::Ipv4, IpFamily::Ipv6] {
@@ -241,7 +327,7 @@ pub async fn scan_tls_legs(policy: &Policy, host: &str, opts: &TlsOptions) -> Ve
         let mut leg_opts = opts.clone();
         leg_opts.address = Some(addr.ip());
         if clarypt_egress::has_route(addr.ip()) {
-            legs.push(scan_tls(policy, host, &leg_opts).await);
+            legs.push(scan_leg(policy, host, &leg_opts, progress.as_deref_mut()).await);
         } else {
             let mut r = empty_report(host, &leg_opts);
             r.addr = Some(*addr);
@@ -280,6 +366,48 @@ fn empty_report(host: &str, opts: &TlsOptions) -> TlsReport {
 }
 
 pub async fn scan_tls(policy: &Policy, host: &str, opts: &TlsOptions) -> TlsReport {
+    scan_leg(policy, host, opts, None).await
+}
+
+// A group selection is a small reply on an already responsive TLS 1.3
+// endpoint. Some edges leave the connection open without sending a byte.
+// Reserve at most 20 seconds of the public check per family for these
+// replies. Leave the original limits on actual handshakes and full scans.
+fn group_target<'a>(target: &Target<'a>, timed: bool) -> Target<'a> {
+    let mut selection = target.clone();
+    if timed {
+        selection.limits.exchange = target.limits.exchange.min(Duration::from_secs(1));
+    }
+    selection
+}
+
+// The public grade distinguishes standard, draft-only and absent PQ support.
+// Silence must never turn an unknown answer into either negative finding.
+fn group_timeout_affects_grade(results: &[GroupResult]) -> bool {
+    let mut standard_timeout = false;
+    let mut draft_timeout = false;
+    let mut draft_selected = false;
+    for r in results {
+        let Some(group) = clarypt_core::NamedGroup::by_code(r.group).filter(|g| g.is_post_quantum()) else {
+            continue;
+        };
+        match (&r.outcome, group.draft) {
+            (GroupOutcome::Selected, false) => return false,
+            (GroupOutcome::Selected, true) => draft_selected = true,
+            (GroupOutcome::Refused(Refusal::NoAnswer), false) => standard_timeout = true,
+            (GroupOutcome::Refused(Refusal::NoAnswer), true) => draft_timeout = true,
+            _ => {}
+        }
+    }
+    standard_timeout || (draft_timeout && !draft_selected)
+}
+
+async fn scan_leg(
+    policy: &Policy,
+    host: &str,
+    opts: &TlsOptions,
+    mut progress: Option<&mut Progress>,
+) -> TlsReport {
     let mut report = empty_report(host, opts);
     let server_name = report.server_name.clone();
     // A pinned leg connects to its address; SNI and names stay those of the host.
@@ -294,6 +422,9 @@ pub async fn scan_tls(policy: &Policy, host: &str, opts: &TlsOptions) -> TlsRepo
         starttls: opts.starttls,
     };
 
+    if let Some(p) = progress.as_deref_mut() {
+        p.enter(TlsStage::Versions);
+    }
     match probe_versions(&target).await {
         Ok(v) => report.versions = v,
         Err(e) => {
@@ -310,6 +441,10 @@ pub async fn scan_tls(policy: &Policy, host: &str, opts: &TlsOptions) -> TlsRepo
         .filter(|v| v.support == VersionSupport::Supported)
         .map(|v| v.version)
         .collect();
+    if let Some(p) = progress.as_deref_mut() {
+        p.confirmed.extend_from_slice(&supported);
+        p.enter(TlsStage::Suites);
+    }
     for v in supported {
         match enumerate_suites(&target, v).await {
             Ok(scan) => {
@@ -320,11 +455,20 @@ pub async fn scan_tls(policy: &Policy, host: &str, opts: &TlsOptions) -> TlsRepo
         }
     }
 
+    if let Some(p) = progress.as_deref_mut() {
+        p.enter(TlsStage::ClientAuth);
+    }
     client_auth(&target, &mut report).await;
 
+    if let Some(p) = progress.as_deref_mut() {
+        p.enter(TlsStage::Groups);
+    }
     if report.supports(TlsVersion::Tls13) {
-        match probe_groups(&target).await {
+        match probe_groups(&group_target(&target, progress.is_some())).await {
             Ok(results) => {
+                if let Some(p) = progress.as_deref_mut() {
+                    p.inconclusive_groups |= group_timeout_affects_grade(&results);
+                }
                 for r in results {
                     let name = GROUPS
                         .iter()
@@ -337,6 +481,9 @@ pub async fn scan_tls(policy: &Policy, host: &str, opts: &TlsOptions) -> TlsRepo
                         note: None,
                         signature_verified: None,
                     };
+                    if r.outcome == GroupOutcome::Refused(Refusal::NoAnswer) {
+                        ev.note = Some("No response within the time limit".into());
+                    }
                     if r.outcome == GroupOutcome::Selected {
                         ev.state = Some(EvidenceState::Selected);
                         if confirmable(r.group) {
@@ -362,6 +509,9 @@ pub async fn scan_tls(policy: &Policy, host: &str, opts: &TlsOptions) -> TlsRepo
         }
     }
 
+    if let Some(p) = progress {
+        p.enter(TlsStage::Certificates);
+    }
     let name = report.server_name.clone().unwrap_or_else(|| host.to_owned());
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -390,4 +540,132 @@ pub async fn scan_tls(policy: &Policy, host: &str, opts: &TlsOptions) -> TlsRepo
         }
     }
     report
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+
+    #[test]
+    fn silence_cannot_be_scored_as_missing_or_draft_only() {
+        let silent = |group| GroupResult {
+            group,
+            outcome: GroupOutcome::Refused(Refusal::NoAnswer),
+        };
+        let selected = |group| GroupResult {
+            group,
+            outcome: GroupOutcome::Selected,
+        };
+        let standard = 0x11EC;
+        let draft = 0x6399;
+        let classical = 0x001D;
+        assert!(group_timeout_affects_grade(&[
+            silent(standard),
+            selected(classical)
+        ]));
+        assert!(group_timeout_affects_grade(&[selected(draft), silent(standard)]));
+        assert!(group_timeout_affects_grade(&[silent(draft)]));
+        assert!(!group_timeout_affects_grade(&[
+            silent(0x11ED),
+            selected(standard)
+        ]));
+        assert!(!group_timeout_affects_grade(&[selected(draft), silent(0x639A)]));
+        assert!(!group_timeout_affects_grade(&[silent(classical)]));
+    }
+
+    #[tokio::test]
+    async fn unresolved_leg_keeps_only_verified_evidence() {
+        let timed = with_budget(Duration::from_secs(1), async |progress| {
+            progress.confirmed.push(TlsVersion::Tls13);
+            progress.inconclusive_groups = true;
+            Vec::new()
+        })
+        .await;
+        assert!(matches!(timed.result, TimedResult::Timeout(v) if v == [TlsVersion::Tls13]));
+    }
+
+    #[tokio::test]
+    async fn silent_group_replies_do_not_starve_later_checks() -> Result<(), Box<dyn std::error::Error>> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let mut policy = Policy::internet();
+        policy.allow_test_loopback();
+        let target = Target {
+            policy: &policy,
+            host: "127.0.0.1",
+            port: listener.local_addr()?.port(),
+            server_name: None,
+            limits: Limits::default(),
+            pause: Duration::from_millis(3),
+            starttls: None,
+        };
+        let selection = group_target(&target, true);
+        assert_eq!(selection.pause, target.pause);
+        assert_eq!(selection.limits.connect, target.limits.connect);
+        assert_eq!(
+            group_target(&target, false).limits.exchange,
+            Duration::from_secs(10)
+        );
+        let mut shorter = target.clone();
+        shorter.limits.exchange = Duration::from_millis(50);
+        assert_eq!(
+            group_target(&shorter, true).limits.exchange,
+            shorter.limits.exchange
+        );
+
+        let serve = async {
+            let mut held = Vec::new();
+            for i in 0..GROUPS.len() {
+                let (mut socket, _) = listener.accept().await?;
+                let mut header = [0; 5];
+                socket.read_exact(&mut header).await?;
+                let len = u16::from_be_bytes([header[3], header[4]]);
+                socket.read_exact(&mut vec![0; usize::from(len)]).await?;
+                if i < 4 {
+                    held.push(socket);
+                } else {
+                    socket.write_all(&[21, 3, 3, 0, 2, 2, 40]).await?;
+                }
+            }
+            Ok::<_, std::io::Error>(())
+        };
+        let (server, answers) = tokio::time::timeout(Duration::from_secs(8), async {
+            tokio::join!(serve, probe_groups(&selection))
+        })
+        .await?;
+        server?;
+        let results = answers?;
+        assert_eq!(results.len(), GROUPS.len());
+        for (i, r) in results.iter().enumerate() {
+            assert_eq!(r.group, GROUPS[i].code);
+            let expected = if i < 4 {
+                Refusal::NoAnswer
+            } else {
+                Refusal::Alert { description: 40 }
+            };
+            assert_eq!(r.outcome, GroupOutcome::Refused(expected));
+        }
+        assert!(group_timeout_affects_grade(&results));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stalled_stage_keeps_only_confirmed_versions() {
+        let timed = with_budget(Duration::from_millis(25), async |progress| {
+            progress.enter(TlsStage::Versions);
+            progress.confirmed.extend([TlsVersion::Tls12, TlsVersion::Tls12]);
+            progress.enter(TlsStage::Suites);
+            std::future::pending().await
+        })
+        .await;
+        assert!(matches!(timed.result, TimedResult::Timeout(v) if v == [TlsVersion::Tls12]));
+        assert!(matches!(timed.stages_ms.last(), Some((TlsStage::Suites, _))));
+    }
+
+    #[tokio::test]
+    async fn stalled_resolution_has_no_evidence() {
+        let timed = with_budget(Duration::from_millis(20), async |_| std::future::pending().await).await;
+        assert!(matches!(timed.result, TimedResult::Timeout(v) if v.is_empty()));
+        assert!(matches!(timed.stages_ms.as_slice(), [(TlsStage::Resolve, 20..)]));
+    }
 }

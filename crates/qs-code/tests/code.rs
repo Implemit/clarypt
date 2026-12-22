@@ -370,3 +370,31 @@ fn dependency_files_name_crypto_libraries_with_scope() {
             .unwrap_or_else(|e| panic!("{e}"));
     }
 }
+
+#[test]
+fn additional_language_calls_exclude_comments_and_strings() {
+    let dir = fresh("native-web");
+    write(&dir, "a.c", "void f(void) { EVP_md5(); } /* RSA_new(); */");
+    write(&dir, "b.cpp", "void f() { EVP_sha1(); }");
+    write(
+        &dir,
+        "c.rs",
+        r#"fn main() { let _ = md5::compute(b"example"); let _ = "Sha1::new()"; }"#,
+    );
+    write(
+        &dir,
+        "d.rb",
+        "key = OpenSSL::PKey::RSA.new(2048)\n# Digest::MD5.new",
+    );
+    write(&dir, "e.php", "<?php echo sha1($value); // md5($value);");
+    assert_eq!(
+        found(&dir),
+        pairs(&[
+            ("a.c", "MD5"),
+            ("b.cpp", "SHA-1"),
+            ("c.rs", "MD5"),
+            ("d.rb", "RSA"),
+            ("e.php", "SHA-1")
+        ])
+    );
+}

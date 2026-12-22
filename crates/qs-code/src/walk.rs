@@ -84,6 +84,11 @@ pub fn display_path(p: &Path) -> String {
 
 fn language_name(lang: SupportLang) -> &'static str {
     match lang {
+        SupportLang::C => "c",
+        SupportLang::Cpp => "cpp",
+        SupportLang::Rust => "rust",
+        SupportLang::Ruby => "ruby",
+        SupportLang::Php => "php",
         SupportLang::Java => "java",
         SupportLang::CSharp => "csharp",
         SupportLang::Go => "go",

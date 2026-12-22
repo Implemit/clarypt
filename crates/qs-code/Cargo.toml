@@ -18,7 +18,7 @@ clarypt-core = { path = "../qs-core", version = "0.2.0" }
 clarypt-net = { path = "../qs-net", version = "0.2.0" }
 ast-grep-core = "0.51.3"
 ast-grep-config = "0.51.3"
-ast-grep-language = { version = "0.51.3", default-features = false, features = ["tree-sitter-java", "tree-sitter-c-sharp", "tree-sitter-go", "tree-sitter-javascript", "tree-sitter-typescript", "tree-sitter-python"] }
+ast-grep-language = { version = "0.51.3", default-features = false, features = ["tree-sitter-java", "tree-sitter-c-sharp", "tree-sitter-go", "tree-sitter-javascript", "tree-sitter-typescript", "tree-sitter-python", "tree-sitter-c", "tree-sitter-cpp", "tree-sitter-rust", "tree-sitter-ruby", "tree-sitter-php"] }
 ignore = "0.4.35"
 quick-xml = "0.42.0"
 toml = "0.8.23"

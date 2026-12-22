@@ -122,6 +122,9 @@ services:
   pg-tls:
     build: ./starttls
     command: ["postgres"]
+    # The TLS fixture initialises a new cluster on each start.
+    tmpfs:
+      - /var/lib/postgresql/data
     networks:
       scan:
         ipv4_address: 172.30.77.52

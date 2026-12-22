@@ -4,7 +4,7 @@
 //! Files are read and parsed, never built or run: no build scripts, hooks or
 //! package managers. Private keys pasted into source or kept beside it are
 //! reported by their PEM label and location only; nothing from the key body is
-//! kept. Languages: Java, C#, Go, Python, JavaScript and TypeScript.
+//! kept. Languages: Java, C#, Go, Python, JavaScript, TypeScript, C, C++, Rust, Ruby and PHP.
 //!
 //! Lock files and manifests (npm, PyPI, Go, Cargo, Maven, Gradle, NuGet) are
 //! read for the cryptography libraries in [`LIBRARIES`], with the version,

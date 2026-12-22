@@ -1,0 +1,43 @@
+id: cpp-md5
+language: cpp
+rule:
+  any:
+    - pattern: EVP_md5()
+    - pattern: MD5($$$)
+metadata:
+  algorithm: MD5
+---
+id: cpp-sha-1
+language: cpp
+rule:
+  any:
+    - pattern: EVP_sha1()
+    - pattern: SHA1($$$)
+metadata:
+  algorithm: SHA-1
+---
+id: cpp-rsa
+language: cpp
+rule:
+  any:
+    - pattern: EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, $$$)
+    - pattern: RSA_new()
+metadata:
+  algorithm: RSA
+---
+id: cpp-ecdsa
+language: cpp
+rule:
+  any:
+    - pattern: ECDSA_sign($$$)
+    - pattern: ECDSA_verify($$$)
+metadata:
+  algorithm: ECDSA
+---
+id: cpp-3des
+language: cpp
+rule:
+  any:
+    - pattern: EVP_des_ede3_cbc()
+metadata:
+  algorithm: 3DES

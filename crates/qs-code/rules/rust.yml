@@ -1,0 +1,35 @@
+id: rust-md5
+language: rust
+rule:
+  any:
+    - pattern: md5::compute($$$)
+    - pattern: Md5::digest($$$)
+    - pattern: Md5::new()
+metadata:
+  algorithm: MD5
+---
+id: rust-sha-1
+language: rust
+rule:
+  any:
+    - pattern: Sha1::new()
+    - pattern: Sha1::digest($$$)
+metadata:
+  algorithm: SHA-1
+---
+id: rust-rsa
+language: rust
+rule:
+  any:
+    - pattern: RsaPrivateKey::new($$$)
+    - pattern: RsaPublicKey::new($$$)
+metadata:
+  algorithm: RSA
+---
+id: rust-ed25519
+language: rust
+rule:
+  any:
+    - pattern: ed25519_dalek::SigningKey::generate($$$)
+metadata:
+  algorithm: Ed25519

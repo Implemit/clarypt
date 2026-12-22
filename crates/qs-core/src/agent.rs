@@ -63,6 +63,9 @@ pub struct Machine {
     pub os: String,
     pub arch: String,
     pub version: String,
+    /// Reported by the running worker only. Absence is not an opt-out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_update: Option<bool>,
 }
 
 // No `deny_unknown_fields` here: serde does not support it with `flatten`.
@@ -100,6 +103,9 @@ pub struct HeartbeatResponse {
     /// The agent's key is old: make a new one and send it to [`PATH_KEY`].
     #[serde(default)]
     pub rotate_key: bool,
+    /// An administrator has scheduled a built-in local check on this machine.
+    #[serde(default)]
+    pub local_checks: bool,
 }
 
 /// The agent's next public key: 32 bytes, base64url without padding.

@@ -13,7 +13,7 @@ use clarypt_core::QuantumStatus;
 use clarypt_egress::{HttpClient, Policy};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 const BODY_MAX_BYTES: usize = 4 * 1024 * 1024;
 const ENTITIES_MAX: usize = 500;
@@ -22,7 +22,11 @@ const DEPTH_MAX: usize = 64;
 const AFTER_ROOT: &str = "the metadata has content after its root element";
 const TIMEOUT: Duration = Duration::from_secs(20);
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+fn fixed_active_use() -> &'static str {
+    "unknown"
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SamlKey {
     pub entity_id: String,
     /// e.g. `IDPSSODescriptor`.
@@ -38,6 +42,7 @@ pub struct SamlKey {
     /// Unix seconds.
     pub not_after: i64,
     pub sha256: String,
+    #[serde(skip_deserializing, default = "fixed_active_use")]
     pub active_use: &'static str,
 }
 
@@ -50,7 +55,7 @@ impl SamlKey {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SamlMetadata {
     pub entities: Vec<String>,
     pub keys: Vec<SamlKey>,
@@ -63,7 +68,7 @@ pub struct SamlMetadata {
     pub unreadable: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SamlPosture {
     pub url: String,
     pub metadata: Option<SamlMetadata>,

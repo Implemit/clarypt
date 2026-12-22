@@ -14,7 +14,7 @@ use std::time::Duration;
 use clarypt_egress::dns::{Checked, Dns, DnsError, Dnssec, Tlsa};
 use clarypt_egress::{HttpClient, Policy};
 use clarypt_tls::DaneMatch;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::discover::normalise_domain;
 use crate::scan::TlsReport;
@@ -30,7 +30,11 @@ const MX_MAX: usize = 10;
 /// RFC 8461 §3.2: at most one year.
 const MAX_AGE_LIMIT: u64 = 31_557_600;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+fn fixed_scope() -> &'static str {
+    SCOPE
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DnssecState {
     Secure,
@@ -53,7 +57,7 @@ impl DnssecState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StsMode {
     Enforce,
@@ -61,14 +65,14 @@ pub enum StsMode {
     None,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StsPolicy {
     pub mode: StsMode,
     pub mx: Vec<String>,
     pub max_age: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PolicyState {
     /// No record for this mechanism.
@@ -80,7 +84,7 @@ pub enum PolicyState {
     NotChecked,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MtaSts {
     pub state: PolicyState,
     pub id: Option<String>,
@@ -88,7 +92,7 @@ pub struct MtaSts {
     pub problems: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TlsRpt {
     pub state: PolicyState,
     /// Where reports go: `mailto:` and `https:` addresses.
@@ -96,7 +100,7 @@ pub struct TlsRpt {
     pub problems: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", content = "detail", rename_all = "snake_case")]
 pub enum DaneState {
     /// No TLSA records for this host, or a failed lookup that senders never
@@ -115,7 +119,7 @@ pub enum DaneState {
     NotChecked,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TlsaView {
     pub usage: u8,
     pub selector: u8,
@@ -123,7 +127,7 @@ pub struct TlsaView {
     pub data: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MailHost {
     pub host: String,
     pub preference: u16,
@@ -140,9 +144,10 @@ pub struct MailHost {
     pub dane_checks: Vec<DaneMatch>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MailPosture {
     pub domain: String,
+    #[serde(skip_deserializing, default = "fixed_scope")]
     pub scope: &'static str,
     /// The scanner's resolver validated the root zone, so DNSSEC results are real.
     pub dnssec_validated: bool,

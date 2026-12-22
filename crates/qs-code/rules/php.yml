@@ -1,0 +1,26 @@
+id: php-md5
+language: php
+rule:
+  any:
+    - pattern: md5($$$)
+    - pattern: md5_file($$$)
+metadata:
+  algorithm: MD5
+---
+id: php-sha-1
+language: php
+rule:
+  any:
+    - pattern: sha1($$$)
+    - pattern: sha1_file($$$)
+metadata:
+  algorithm: SHA-1
+---
+id: php-rsa
+language: php
+rule:
+  any:
+    - pattern: openssl_public_encrypt($$$)
+    - pattern: openssl_private_decrypt($$$)
+metadata:
+  algorithm: RSA
