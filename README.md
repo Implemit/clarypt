@@ -50,7 +50,9 @@ the server says it supports.
 - **Code:** `clarypt code` lists where Java, C#, Go, Python, JavaScript and
   TypeScript code calls algorithms to replace (RSA, ECDSA, ECDH, DH, DSA, MD5,
   SHA-1, DES, 3DES, RC4) and post-quantum ones (ML-KEM, ML-DSA, SLH-DSA), with file
-  and line. It reads syntax trees with YAML rules in
+  and line. C, C++, Rust, Ruby and PHP have a smaller set of rules for common MD5,
+  SHA-1 and RSA calls, with ECDSA and 3DES in C and C++, Ed25519 in Rust and DSA in
+  Ruby. It reads syntax trees with YAML rules in
   [crates/qs-code/rules](crates/qs-code/rules), so comments and strings that only
   mention a name do not count. Private keys pasted into code are reported by label
   and line; nothing from the key is kept. Files are read, never built or run, and

@@ -34,8 +34,8 @@ pub(crate) enum Command {
     /// Check which algorithms an IKEv2 VPN gateway accepts, over UDP.
     Ike(IkeArgs),
     /// List the cryptography a codebase uses: calls in Java, C#, Go, Python,
-    /// JavaScript and TypeScript, and cryptography libraries in lock files and
-    /// manifests. Files are read, never built or run.
+    /// JavaScript, TypeScript, C, C++, Rust, Ruby and PHP, and cryptography
+    /// libraries in lock files and manifests. Files are read, never built or run.
     Code(CodeArgs),
     /// Scan compiled binaries (ELF, PE, Mach-O) or container tar archives for
     /// cryptographic libraries and embedded keys.
