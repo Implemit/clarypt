@@ -52,7 +52,7 @@ jobs:
         include:
           - { target: x86_64-unknown-linux-musl, os: ubuntu-24.04, run: true }
           - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm, run: true }
-          - { target: x86_64-apple-darwin, os: macos-15, run: false }
+          - { target: x86_64-apple-darwin, os: macos-15-intel, run: true }
           - { target: aarch64-apple-darwin, os: macos-15, run: true }
           - { target: x86_64-pc-windows-msvc, os: windows-2025, run: true }
           - { target: aarch64-pc-windows-msvc, os: windows-11-arm, run: true }
@@ -123,11 +123,12 @@ jobs:
           retention-days: 7
 
   # A job of its own: a build runs code from many crates, and none of it may reach
-  # the certificate. The environment lets in only main and v* tags.
+  # the certificate. The environment lets in only main and v* tags. Any Mac can sign
+  # for both chips, and the queue for GitHub's Intel ones is shorter.
   sign-macos:
     name: Sign for macOS
     needs: [version, build]
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 45
     environment: apple-signing
     env:
@@ -189,7 +190,7 @@ jobs:
             tar -xzf "unsigned/$name.tar.gz" -C signed
           done
           sign_for_macos com.implemit.clarypt "signed/$arm/clarypt" "signed/$intel/clarypt"
-          "signed/$arm/clarypt" --version
+          "signed/$intel/clarypt" --version
           for name in "$arm" "$intel"; do
             tar --no-xattrs -czf "dist/$name.tar.gz" -C signed "$name"
           done
