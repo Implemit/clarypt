@@ -41,9 +41,17 @@ packages, but publishes nothing.
 | `x86_64-unknown-linux-musl` | ubuntu-24.04 (static) |
 | `aarch64-unknown-linux-musl` | ubuntu-24.04-arm (static) |
 | `x86_64-apple-darwin` | macos-15-intel |
-| `aarch64-apple-darwin` | macos-15 |
+| `aarch64-apple-darwin` | macos-15-intel (cross-compiled) |
 | `x86_64-pc-windows-msvc` | windows-2025 |
 | `aarch64-pc-windows-msvc` | windows-11-arm |
+
+The workflow starts every program except the `aarch64-apple-darwin` one, which an Intel
+Mac cannot run. Before you push a tag, run the workflow by hand, download that program
+from the run and start it on an Apple silicon Mac:
+
+```bash
+gh run download RUN_ID --repo Implemit/clarypt --pattern '*-apple-darwin'
+```
 
 Every build includes the OpenSSL engine (`--features openssl`, OpenSSL built
 from source), so groups rustls cannot complete are still confirmed.

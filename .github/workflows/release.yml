@@ -49,11 +49,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # GitHub is often short of Apple silicon Macs and cancels a job after 15 minutes, so both
+        # macOS programs are built on Intel ones. Those cannot start the Apple silicon program:
+        # docs/releasing.md says how to test it before a release.
         include:
           - { target: x86_64-unknown-linux-musl, os: ubuntu-24.04, run: true }
           - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm, run: true }
           - { target: x86_64-apple-darwin, os: macos-15-intel, run: true }
-          - { target: aarch64-apple-darwin, os: macos-15, run: true }
+          - { target: aarch64-apple-darwin, os: macos-15-intel, run: false }
           - { target: x86_64-pc-windows-msvc, os: windows-2025, run: true }
           - { target: aarch64-pc-windows-msvc, os: windows-11-arm, run: true }
     env:
@@ -123,8 +126,7 @@ jobs:
           retention-days: 7
 
   # A job of its own: a build runs code from many crates, and none of it may reach
-  # the certificate. The environment lets in only main and v* tags. Any Mac can sign
-  # for both chips, and the queue for GitHub's Intel ones is shorter.
+  # the certificate. The environment lets in only main and v* tags.
   sign-macos:
     name: Sign for macOS
     needs: [version, build]
