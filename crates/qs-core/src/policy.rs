@@ -102,6 +102,8 @@ pub struct EvalAsset {
 #[derive(Debug, Clone)]
 pub struct EvalFinding {
     pub id: String,
+    /// The asset it was found on, where the caller has one.
+    pub asset_id: Option<String>,
     pub asset_name: String,
     pub control: String,
     pub title: String,
@@ -256,7 +258,7 @@ pub fn evaluate(rules: &PolicyRules, assets: &[EvalAsset], findings: &[EvalFindi
                 violations.push(PolicyViolation {
                     rule: "severity_override".into(),
                     target: f.asset_name.clone(),
-                    asset_id: None,
+                    asset_id: f.asset_id.clone(),
                     control: Some(f.control.clone()),
                     severity: sev,
                     message: format!(
@@ -314,6 +316,7 @@ mod tests {
         };
         let finding = EvalFinding {
             id: "f1".into(),
+            asset_id: Some("a1".into()),
             asset_name: "mail.example.com".into(),
             control: "mail.tls.not-enforced".into(),
             title: "Email to this domain can be sent without encryption".into(),
@@ -321,6 +324,7 @@ mod tests {
         };
         let v = evaluate(&rules, &[], &[finding]);
         assert_eq!(v.violations.len(), 1);
+        assert_eq!(v.violations[0].asset_id.as_deref(), Some("a1"));
         assert_eq!(
             v.violations[0].message,
             "Email to this domain can be sent without encryption. Clarypt rates it medium. \
@@ -353,6 +357,7 @@ mod tests {
         };
         let finding = EvalFinding {
             id: "f1".into(),
+            asset_id: Some("a1".into()),
             asset_name: "app.example.com:443".into(),
             control: "tls.kex.no-pq".into(),
             title: "No post-quantum key exchange".into(),

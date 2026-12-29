@@ -43,30 +43,6 @@ pub(crate) enum Command {
     /// List which TLS groups and SSH key exchange methods this scanner can
     /// confirm, and what it does not assess.
     Capabilities(CapabilitiesArgs),
-    /// Make or show the key that signs offline bundles.
-    OfflineKey(OfflineKeyArgs),
-}
-
-#[derive(clap::Args, Debug)]
-pub(crate) struct OfflineKeyArgs {
-    #[command(subcommand)]
-    pub(crate) command: OfflineKeyCommand,
-}
-
-#[derive(Subcommand, Debug)]
-pub(crate) enum OfflineKeyCommand {
-    /// Make a new Ed25519 key pair. The private key file is readable by you
-    /// only; the public key is written next to it with a .pub ending.
-    New {
-        /// Where to write the private key. An existing file is never replaced.
-        #[arg(long, value_name = "FILE")]
-        out: std::path::PathBuf,
-    },
-    /// Print the public key and key id of a private key file.
-    Show {
-        /// Private key file from `clarypt offline-key new`.
-        key: std::path::PathBuf,
-    },
 }
 
 #[derive(clap::Args, Debug)]
@@ -93,12 +69,6 @@ pub(crate) struct CodeArgs {
     /// Write SARIF 2.1.0 results to this file. Use - for standard output.
     #[arg(long, value_name = "FILE")]
     pub(crate) sarif: Option<std::path::PathBuf>,
-    /// Write a signed offline bundle for air-gapped server import. Needs --offline-key.
-    #[arg(long, value_name = "FILE", requires = "offline_key")]
-    pub(crate) offline_bundle: Option<std::path::PathBuf>,
-    /// Private key file from `clarypt offline-key new` that signs the offline bundle.
-    #[arg(long, value_name = "FILE", requires = "offline_bundle")]
-    pub(crate) offline_key: Option<std::path::PathBuf>,
     /// Evaluate a custom policy JSON file and fail on violations.
     #[arg(long, value_name = "FILE")]
     pub(crate) policy: Option<std::path::PathBuf>,
@@ -233,12 +203,6 @@ pub(crate) struct ScanArgs {
     /// Write SARIF 2.1.0 results to this file. Use - for standard output.
     #[arg(long, value_name = "FILE")]
     pub(crate) sarif: Option<std::path::PathBuf>,
-    /// Write a signed offline bundle for air-gapped server import. Needs --offline-key.
-    #[arg(long, value_name = "FILE", requires = "offline_key")]
-    pub(crate) offline_bundle: Option<std::path::PathBuf>,
-    /// Private key file from `clarypt offline-key new` that signs the offline bundle.
-    #[arg(long, value_name = "FILE", requires = "offline_bundle")]
-    pub(crate) offline_key: Option<std::path::PathBuf>,
     /// Exit with code 1 when a fix-now finding is at or above this level.
     #[arg(long, value_enum, value_name = "LEVEL")]
     pub(crate) fail_on: Option<Level>,
@@ -310,12 +274,6 @@ pub(crate) struct BinaryArgs {
     /// Write SARIF 2.1.0 results to this file. Use - for standard output.
     #[arg(long, value_name = "FILE")]
     pub(crate) sarif: Option<std::path::PathBuf>,
-    /// Write a signed offline bundle for air-gapped server import. Needs --offline-key.
-    #[arg(long, value_name = "FILE", requires = "offline_key")]
-    pub(crate) offline_bundle: Option<std::path::PathBuf>,
-    /// Private key file from `clarypt offline-key new` that signs the offline bundle.
-    #[arg(long, value_name = "FILE", requires = "offline_bundle")]
-    pub(crate) offline_key: Option<std::path::PathBuf>,
     /// Exit with code 1 when a finding is at or above this level.
     #[arg(long, value_enum, value_name = "LEVEL")]
     pub(crate) fail_on: Option<Level>,

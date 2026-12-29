@@ -6,12 +6,13 @@
 //! reported as untested, never as a pass.
 
 pub mod agent;
+pub mod agent_file;
 pub mod algorithm;
 pub mod cyclonedx;
+pub mod digest;
 pub mod evidence;
 pub mod finding;
 pub mod framework;
-pub mod offline;
 pub mod pci;
 pub mod policy;
 pub mod score;

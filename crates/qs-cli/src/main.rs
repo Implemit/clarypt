@@ -3,7 +3,6 @@
 mod args;
 mod commands;
 mod format;
-mod offline_key;
 mod sarif;
 
 use std::process::ExitCode;
@@ -33,6 +32,5 @@ fn main() -> ExitCode {
         Command::Code(args) => commands::code(&args, cbom_1_7),
         Command::Binary(args) => commands::binary(&args, cbom_1_7),
         Command::Capabilities(args) => commands::capabilities(&args),
-        Command::OfflineKey(args) => offline_key::run(&args),
     }
 }

@@ -95,10 +95,6 @@ pub(crate) fn capabilities(args: &CapabilitiesArgs) -> ExitCode {
 }
 
 pub(crate) fn code(args: &CodeArgs, cbom_1_7: bool) -> ExitCode {
-    let offline_key = match crate::offline_key::load_for_bundle(args.offline_key.as_deref()) {
-        Ok(k) => k,
-        Err(code) => return code,
-    };
     let policy_rules = match args.policy.as_deref() {
         Some(path) => {
             let text = match std::fs::read_to_string(path) {
@@ -163,6 +159,7 @@ pub(crate) fn code(args: &CodeArgs, cbom_1_7: bool) -> ExitCode {
                 .iter()
                 .map(|f| clarypt_core::policy::EvalFinding {
                     id: f.control.to_owned(),
+                    asset_id: None,
                     asset_name: c.roots.join(", "),
                     control: f.control.to_owned(),
                     title: f.title.clone(),
@@ -190,12 +187,6 @@ pub(crate) fn code(args: &CodeArgs, cbom_1_7: bool) -> ExitCode {
         if let Err(e) = write_plain_json(path, &doc) {
             eprintln!("Could not write SARIF to {}: {e}", path.display());
             return ExitCode::from(2);
-        }
-    }
-    if let Some(path) = args.offline_bundle.as_deref() {
-        let bundle = build_code_offline_bundle(&c.roots, &code_findings);
-        if let Err(code) = crate::offline_key::write_signed(path, offline_key.as_ref(), bundle) {
-            return code;
         }
     }
     if args.json {
@@ -543,10 +534,6 @@ pub(crate) async fn discover(args: DiscoverArgs) -> ExitCode {
 }
 
 pub(crate) async fn scan(args: ScanArgs, cbom_1_7: bool) -> ExitCode {
-    let offline_key = match crate::offline_key::load_for_bundle(args.offline_key.as_deref()) {
-        Ok(k) => k,
-        Err(code) => return code,
-    };
     let Some((host, port)) = split_target(&args.target) else {
         eprintln!("Target must be a host name or IP address, with an optional :port.");
         return ExitCode::from(2);
@@ -680,13 +667,10 @@ pub(crate) async fn scan(args: ScanArgs, cbom_1_7: bool) -> ExitCode {
         }
     }
 
-    // An empty SARIF file or bundle would read as "no findings".
+    // An empty SARIF file would read as "no findings".
     if !assessed {
         if args.sarif.is_some() {
             eprintln!("No SARIF written: nothing was assessed.");
-        }
-        if args.offline_bundle.is_some() {
-            eprintln!("No offline bundle written: nothing was assessed.");
         }
         return ExitCode::from(2);
     }
@@ -695,12 +679,6 @@ pub(crate) async fn scan(args: ScanArgs, cbom_1_7: bool) -> ExitCode {
         if let Err(e) = write_plain_json(path, &doc) {
             eprintln!("Could not write SARIF to {}: {e}", path.display());
             return ExitCode::from(2);
-        }
-    }
-    if let Some(path) = args.offline_bundle.as_deref() {
-        let bundle = build_scan_offline_bundle(&args.target, &findings);
-        if let Err(code) = crate::offline_key::write_signed(path, offline_key.as_ref(), bundle) {
-            return code;
         }
     }
 
@@ -770,73 +748,7 @@ fn write_json(path: &std::path::Path, bom: &serde_json::Value, cbom_1_7: bool) -
     }
 }
 
-fn build_code_offline_bundle(
-    roots: &[String],
-    findings: &[Finding],
-) -> Result<clarypt_core::offline::OfflineBundle, serde_json::Error> {
-    let target = roots.first().cloned().unwrap_or_else(|| "codebase".to_owned());
-    let assets = vec![clarypt_core::offline::OfflineAsset {
-        identifier: target.clone(),
-        kind: Some("manual".into()),
-        port: None,
-        service: None,
-    }];
-    let mapped = findings
-        .iter()
-        .map(|f| clarypt_core::offline::OfflineFinding {
-            asset: target.clone(),
-            control: f.control.to_owned(),
-            severity: f.severity,
-            title: f.title.clone(),
-            items: f.items.clone(),
-            fix: f.fix.to_owned(),
-        })
-        .collect();
-    clarypt_core::offline::OfflineBundle::build(
-        clarypt_net::cbom::rfc3339(unix_now()),
-        "code",
-        &target,
-        assets,
-        mapped,
-    )
-}
-
-fn build_scan_offline_bundle(
-    target: &str,
-    findings: &[Finding],
-) -> Result<clarypt_core::offline::OfflineBundle, serde_json::Error> {
-    let (host, port) = split_target(target).unwrap_or_else(|| (target.to_owned(), None));
-    let assets = vec![clarypt_core::offline::OfflineAsset {
-        identifier: host.clone(),
-        kind: Some("hostname".into()),
-        port,
-        service: None,
-    }];
-    let mapped = findings
-        .iter()
-        .map(|f| clarypt_core::offline::OfflineFinding {
-            asset: host.clone(),
-            control: f.control.to_owned(),
-            severity: f.severity,
-            title: f.title.clone(),
-            items: f.items.clone(),
-            fix: f.fix.to_owned(),
-        })
-        .collect();
-    clarypt_core::offline::OfflineBundle::build(
-        clarypt_net::cbom::rfc3339(unix_now()),
-        "scan",
-        target,
-        assets,
-        mapped,
-    )
-}
-
 pub(crate) fn binary(args: &crate::args::BinaryArgs, cbom_1_7: bool) -> ExitCode {
-    let offline_key = match crate::offline_key::load_for_bundle(args.offline_key.as_deref()) {
-        Ok(k) => k,
-        Err(code) => return code,
-    };
     let scan = match clarypt_code::binary::scan_paths(&args.paths) {
         Ok(s) => s,
         Err(e) => {
@@ -876,19 +788,6 @@ pub(crate) fn binary(args: &crate::args::BinaryArgs, cbom_1_7: bool) -> ExitCode
             return ExitCode::from(2);
         }
     }
-    if let Some(path) = args.offline_bundle.as_deref() {
-        let (assets, mapped) = binary_bundle_parts(&scan);
-        let bundle = clarypt_core::offline::OfflineBundle::build(
-            clarypt_net::cbom::rfc3339(unix_now()),
-            "code",
-            &name,
-            assets,
-            mapped,
-        );
-        if let Err(code) = crate::offline_key::write_signed(path, offline_key.as_ref(), bundle) {
-            return code;
-        }
-    }
     if args.json {
         if !print_json(&scan) {
             return ExitCode::from(2);
@@ -904,83 +803,9 @@ pub(crate) fn binary(args: &crate::args::BinaryArgs, cbom_1_7: bool) -> ExitCode
     exit_code(args.fail_on, &scan.findings)
 }
 
-/// One asset per scanned artifact, and each finding split by the artifact
-/// its items name (`<path>: ...`), so no finding points at a made-up asset.
-fn binary_bundle_parts(
-    scan: &clarypt_code::binary::BinaryScan,
-) -> (
-    Vec<clarypt_core::offline::OfflineAsset>,
-    Vec<clarypt_core::offline::OfflineFinding>,
-) {
-    let assets = scan
-        .artifacts
-        .iter()
-        .map(|a| clarypt_core::offline::OfflineAsset {
-            identifier: a.path.clone(),
-            kind: Some("repository".into()),
-            port: None,
-            service: None,
-        })
-        .collect();
-    let mut mapped = Vec::new();
-    for f in &scan.findings {
-        for a in &scan.artifacts {
-            let prefix = format!("{}: ", a.path);
-            let items: Vec<String> = f
-                .items
-                .iter()
-                .filter(|i| i.starts_with(&prefix))
-                .cloned()
-                .collect();
-            if items.is_empty() {
-                continue;
-            }
-            mapped.push(clarypt_core::offline::OfflineFinding {
-                asset: a.path.clone(),
-                control: f.control.to_owned(),
-                severity: f.severity,
-                title: f.title.clone(),
-                items,
-                fix: f.fix.to_owned(),
-            });
-        }
-    }
-    (assets, mapped)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn builds_checksummed_offline_bundle() -> Result<(), Box<dyn std::error::Error>> {
-        let parsed = build_scan_offline_bundle("internal.example.local:443", &[])?;
-        assert!(parsed.verify_digest());
-        assert_eq!(parsed.source_kind, "scan");
-        assert_eq!(parsed.assets[0].port, Some(443));
-        Ok(())
-    }
-
-    #[test]
-    fn binary_bundle_findings_name_scanned_artifacts() {
-        let mut elf = b"\x7fELF\x02\x01\x01\x00".to_vec();
-        elf.extend_from_slice(b"\0OpenSSL 1.1.1w  11 Sep 2023\0");
-        let a = clarypt_code::binary::scan_bytes("bin/app", &elf);
-        let b = clarypt_code::binary::scan_bytes("bin/tool", &elf);
-        let findings = clarypt_code::binary::findings_for(&[a.clone(), b.clone()]);
-        let scan = clarypt_code::binary::BinaryScan {
-            files_scanned: 2,
-            artifacts: vec![a, b],
-            findings,
-            ..Default::default()
-        };
-        let (assets, mapped) = binary_bundle_parts(&scan);
-        let ids: Vec<&str> = assets.iter().map(|a| a.identifier.as_str()).collect();
-        assert_eq!(ids, vec!["bin/app", "bin/tool"]);
-        assert_eq!(mapped.len(), 2);
-        assert!(mapped.iter().all(|f| ids.contains(&f.asset.as_str())));
-        assert!(mapped.iter().all(|f| f.items.len() == 1));
-    }
 
     #[test]
     fn code_scans_name_the_rules_they_cannot_check() {

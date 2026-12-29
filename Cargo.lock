@@ -547,7 +547,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "clarypt"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "clap",
  "clarypt-code",
@@ -555,7 +555,6 @@ dependencies = [
  "clarypt-egress",
  "clarypt-net",
  "clarypt-tls",
- "getrandom 0.4.3",
  "serde",
  "serde_json",
  "tokio",
@@ -564,7 +563,7 @@ dependencies = [
 
 [[package]]
 name = "clarypt-code"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "ast-grep-config",
  "ast-grep-core",
@@ -581,10 +580,8 @@ dependencies = [
 
 [[package]]
 name = "clarypt-core"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
- "base64",
- "ed25519-dalek",
  "serde",
  "serde_json",
  "sha2",
@@ -592,7 +589,7 @@ dependencies = [
 
 [[package]]
 name = "clarypt-egress"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "hickory-resolver",
  "ipnet",
@@ -604,7 +601,7 @@ dependencies = [
 
 [[package]]
 name = "clarypt-net"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "aws-lc-rs",
  "base64",
@@ -622,7 +619,7 @@ dependencies = [
 
 [[package]]
 name = "clarypt-tls"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "clarypt-core",
  "clarypt-egress",

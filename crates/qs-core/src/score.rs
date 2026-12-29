@@ -79,6 +79,7 @@ impl ScoreCategory {
             || control.starts_with("code.signature.")
             || control == "k8s.cert-manager.weak-key"
             || control.starts_with("vault.pki.")
+            || control.starts_with("sectigo.cert.")
             || control.starts_with("adcs.")
             || control.starts_with("mtls.client.")
             || control == "cloudflare.cert.quantum-vulnerable"

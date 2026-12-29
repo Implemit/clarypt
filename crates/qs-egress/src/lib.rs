@@ -223,6 +223,36 @@ impl Resolve for PinnedResolver {
     }
 }
 
+/// A reqwest builder bound to `policy`, for a caller that needs TLS settings of its own. Every name
+/// is checked when it resolves. An address written in the URL itself never resolves, so the caller
+/// passes each URL to [`check_url`] first.
+pub fn client_builder(policy: &Policy) -> reqwest::ClientBuilder {
+    let policy = Arc::new(policy.clone());
+    let redirect_policy = Arc::clone(&policy);
+    let max_redirects = policy.max_redirects;
+    let (connect_timeout, request_timeout) = (policy.connect_timeout, policy.request_timeout);
+    reqwest::Client::builder()
+        .no_proxy()
+        .dns_resolver(Arc::new(PinnedResolver { policy }))
+        // With no redirects allowed, a 3xx comes back as the response so the
+        // caller can see it (HSTS on a redirect, MTA-STS refusing one).
+        .redirect(if max_redirects == 0 {
+            reqwest::redirect::Policy::none()
+        } else {
+            reqwest::redirect::Policy::custom(move |attempt| {
+                if attempt.previous().len() >= max_redirects {
+                    return attempt.error(EgressError::TooManyRedirects);
+                }
+                match check_url(&redirect_policy, attempt.url()) {
+                    Ok(()) => attempt.follow(),
+                    Err(e) => attempt.error(e),
+                }
+            })
+        })
+        .connect_timeout(connect_timeout)
+        .timeout(request_timeout)
+}
+
 /// HTTP client bound to a policy.
 #[derive(Debug, Clone)]
 pub struct HttpClient {
@@ -232,38 +262,17 @@ pub struct HttpClient {
 
 impl HttpClient {
     pub fn new(policy: Policy) -> Result<Self, EgressError> {
-        let policy = Arc::new(policy);
-        let redirect_policy = Arc::clone(&policy);
-        let max_redirects = policy.max_redirects;
-        let inner = reqwest::Client::builder()
-            .no_proxy()
-            .dns_resolver(Arc::new(PinnedResolver {
-                policy: Arc::clone(&policy),
-            }))
-            // With no redirects allowed, a 3xx comes back as the response so the
-            // caller can see it (HSTS on a redirect, MTA-STS refusing one).
-            .redirect(if max_redirects == 0 {
-                reqwest::redirect::Policy::none()
-            } else {
-                reqwest::redirect::Policy::custom(move |attempt| {
-                    if attempt.previous().len() >= max_redirects {
-                        return attempt.error(EgressError::TooManyRedirects);
-                    }
-                    match check_url(&redirect_policy, attempt.url()) {
-                        Ok(()) => attempt.follow(),
-                        Err(e) => attempt.error(e),
-                    }
-                })
-            })
-            .connect_timeout(policy.connect_timeout)
-            .timeout(policy.request_timeout)
+        let inner = client_builder(&policy)
             .user_agent(concat!(
                 "Clarypt/",
                 env!("CARGO_PKG_VERSION"),
                 " (+https://clarypt.com/scanner)"
             ))
             .build()?;
-        Ok(Self { inner, policy })
+        Ok(Self {
+            inner,
+            policy: Arc::new(policy),
+        })
     }
 
     /// GET a URL and read at most `policy.max_body_bytes` of the body.
@@ -472,6 +481,35 @@ mod tests {
             resolve(&p, "localhost", 443).await,
             Err(EgressError::Forbidden { .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn an_address_typed_here_can_be_this_computer_but_never_the_metadata_service() {
+        let p = Policy::typed_here();
+        for host in [
+            "127.0.0.1",
+            "localhost",
+            "10.1.2.3",
+            "100.64.0.9",
+            "[fd00::9]",
+            "8.8.8.8",
+        ] {
+            assert!(resolve(&p, host, 443).await.is_ok(), "{host}");
+        }
+        for host in ["169.254.169.254", "[fe80::1]", "0.0.0.0", "224.0.0.1"] {
+            assert!(
+                matches!(resolve(&p, host, 443).await, Err(EgressError::Forbidden { .. })),
+                "{host}"
+            );
+        }
+        for (url, allowed) in [
+            ("https://10.1.2.3/", true),
+            ("http://10.1.2.3/", false),
+            ("https://169.254.169.254/latest/meta-data/", false),
+        ] {
+            let url = Url::parse(url).ok();
+            assert_eq!(url.is_some_and(|u| check_url(&p, &u).is_ok()), allowed);
+        }
     }
 
     #[test]

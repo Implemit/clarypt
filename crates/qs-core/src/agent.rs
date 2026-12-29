@@ -66,6 +66,10 @@ pub struct Machine {
     /// Reported by the running worker only. Absence is not an opt-out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_update: Option<bool>,
+    /// The machine's own IP addresses, so one that another agent also finds on the
+    /// network counts once. Sent with a check-in, never at enrolment.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub addresses: Vec<String>,
 }
 
 // No `deny_unknown_fields` here: serde does not support it with `flatten`.
@@ -169,6 +173,10 @@ pub struct CodeSync {
     pub repos: Vec<CodeRepo>,
     /// Why GitLab could not be read. The list is empty then.
     pub error: Option<String>,
+    /// Someone has just connected this GitLab at the computer itself, so it is read again even if
+    /// it was disconnected in Clarypt before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub connect: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -236,6 +244,17 @@ pub struct K8sReport {
     pub cluster: String,
     #[serde(default)]
     pub resources: Vec<K8sResourceInput>,
+    /// The machines the cluster runs on. `None` when its role does not let the agent list them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nodes: Option<Vec<K8sNode>>,
+}
+
+/// One machine of a Kubernetes cluster.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct K8sNode {
+    pub name: String,
+    #[serde(default)]
+    pub addresses: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -330,6 +349,86 @@ pub struct AdcsReport {
 pub struct AdcsReportResponse {
     pub resources: usize,
     pub findings: usize,
+}
+
+/// Sent to [`PATH_K8S`] and [`PATH_ADCS`] in place of a report when the read failed. The server keeps
+/// what the last report said and shows why there is no newer one.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReadFailed {
+    /// One of [`FAULTS`].
+    pub error: String,
+    /// AD CS: the domain or domain controller the agent was told to read. It names a forest that
+    /// was never read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+}
+
+/// Why a data source could not be read, as a code the app explains in words. What the source itself
+/// answered never travels: it can hold addresses, names and secrets.
+pub type Fault = &'static str;
+
+/// The codes, in the order they happen on the way in.
+pub const FAULTS: [Fault; 14] = [
+    "address",     // nothing has that name
+    "connect",     // nothing answers there
+    "certificate", // it answers, but its certificate is not trusted
+    "signin",      // the name, password, key or token was refused
+    "permission",  // signed in, but not allowed to read this
+    "missing",     // the selected device, database, image or account is not there
+    "empty",       // read, and there is nothing in it yet
+    "limit",       // the source asked us to slow down
+    "setup",       // something has to be turned on first, there or here
+    "read",        // an answer nobody expected
+    "invalid",     // read, but the records do not fit
+    "old",         // the saved file is from more than 90 days ago
+    "timeout",
+    "runtime", // the program that reads it did not start
+];
+
+/// The known code that `code` spells.
+#[must_use]
+pub fn fault(code: &str) -> Option<Fault> {
+    FAULTS.into_iter().find(|f| *f == code)
+}
+
+/// A name a data source reports for a machine, key or file. Whatever people call their devices is
+/// fine ("Dana’s MacBook", "LAPTOP_01"). An address with a scheme, a key block, `..` and characters
+/// nobody can see are not, so a pasted file or key is never taken for a name.
+#[must_use]
+pub fn reported_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.trim() == s
+        && s.chars().count() <= 180
+        && !s.chars().any(|c| {
+            c.is_control()
+                || matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+        })
+        && !["://", "-----", ".."].iter().any(|x| s.contains(x))
+}
+
+#[test]
+fn reported_names_are_the_names_people_use() {
+    for name in [
+        "LAPTOP_01",
+        "Dana’s MacBook Pro",
+        "Café till #2",
+        "R&D build",
+        "arn:aws:kms:x:1:key/2",
+    ] {
+        assert!(reported_name(name), "{name}");
+    }
+    for bad in [
+        "",
+        " a",
+        "a\nb",
+        "a\u{202e}b",
+        "https://a.example",
+        "-----BEGIN KEY-----",
+        "../etc",
+    ] {
+        assert!(!reported_name(bad), "{bad:?}");
+    }
+    assert!(!reported_name(&"é".repeat(181)));
 }
 
 #[cfg(test)]
