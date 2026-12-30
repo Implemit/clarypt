@@ -22,10 +22,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Fuzzing needs a nightly compiler. This one is fixed because the nightly of 29 December 2026
+      # stopped building asn1-rs 0.7.2. Move the date on when a newer nightly builds every target.
       - name: Toolchain
+        env:
+          NIGHTLY: nightly-2026-12-28
         run: |
-          rustup toolchain install nightly --profile minimal
-          rustup default nightly
+          rustup toolchain install "$NIGHTLY" --profile minimal
+          rustup default "$NIGHTLY"
       - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
           tool: cargo-fuzz
