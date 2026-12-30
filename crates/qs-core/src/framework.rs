@@ -19,7 +19,7 @@ use serde::Serialize;
 use crate::score::ScoreCategory;
 
 /// Changes whenever a date or rule below changes.
-pub const PACK_VERSION: &str = "2026-12.4";
+pub const PACK_VERSION: &str = "2026-12.5";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Framework {
@@ -44,10 +44,11 @@ pub const FRAMEWORKS: &[Framework] = &[
         key_exchange_by: ASD_ISM_BY,
         signatures_by: ASD_ISM_BY,
     },
-    // NIST IR 8547: 112-bit quantum-vulnerable algorithms deprecated after 2030, disallowed after 2035.
+    // NIST IR 8547, tables 2 and 4: RSA, DH and elliptic curves of every size deprecated after 2030,
+    // disallowed after 2035.
     Framework {
         id: "nist_ir_8547",
-        edition: "IR 8547, initial public draft, November 2024",
+        edition: "IR 8547, October 2026",
         key_exchange_by: Some("2030-12-31"),
         signatures_by: Some("2030-12-31"),
     },
