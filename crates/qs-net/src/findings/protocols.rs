@@ -201,7 +201,7 @@ pub fn ike_findings(r: &IkeReport) -> Vec<Finding> {
             Selected,
             "VPN sets up connections with weak keys",
             weak,
-            "Remove MODP groups under 2048 bits and groups 22, 23 and 24. Use Curve25519, ECP-256, ECP-384 or MODP-3072 and above.",
+            "Remove MODP groups under 2048 bits and groups 22, 23 and 24. Use ECP-384, or MODP-3072 and above.",
         ));
     }
     let ciphers: Vec<_> = r
@@ -362,7 +362,7 @@ pub fn dnssec_findings(p: &DnssecPosture) -> Vec<Finding> {
             Completed,
             "DNS answers are not signed (DNSSEC), so they can be faked",
             vec![zone.clone()],
-            "Sign the zone with algorithm 13 (ECDSAP256SHA256) and publish its DS record at the registrar.",
+            "Sign the zone with algorithm 14 (ECDSAP384SHA384), or 13 if your DNS host does not offer 14, and publish its DS record at the registrar.",
         )),
         ZoneState::Validated | ZoneState::NotChecked { .. } => {}
     }
@@ -375,7 +375,7 @@ pub fn dnssec_findings(p: &DnssecPosture) -> Vec<Finding> {
             Offered,
             "DNS signing uses an old method that is being retired",
             retired,
-            "Roll the zone to algorithm 13 (ECDSAP256SHA256) or 15 (ED25519). Validators are dropping SHA-1, and then treat the zone as unsigned.",
+            "Roll the zone to algorithm 14 (ECDSAP384SHA384), or 13 if your DNS host does not offer 14. Validators are dropping SHA-1, and then treat the zone as unsigned.",
         ));
     }
     let small: Vec<String> = active_keys(p).filter(|k| small_rsa(k)).map(key).collect();
@@ -387,7 +387,7 @@ pub fn dnssec_findings(p: &DnssecPosture) -> Vec<Finding> {
             Offered,
             "DNS signing keys are too small",
             small,
-            "Use RSA keys of at least 2048 bits, or roll to algorithm 13 (ECDSAP256SHA256).",
+            "Use RSA keys of at least 2048 bits, or roll to algorithm 14 (ECDSAP384SHA384).",
         ));
     }
     let weak_ds: Vec<String> =
@@ -462,7 +462,7 @@ pub fn oidc_findings(p: &OidcPosture, now: i64) -> Vec<Finding> {
             Offered,
             "Sign-in token keys are too small",
             small,
-            "Replace them with RSA-2048 or larger, or with P-256 keys, and roll clients over.",
+            "Replace them with RSA-2048 or larger, or with P-384 keys, and roll clients over.",
         ));
     }
     if let Some(d) = &p.discovery
@@ -565,7 +565,7 @@ pub fn saml_findings(m: &SamlMetadata, now: i64) -> Vec<Finding> {
             Offered,
             "Single sign-on (SAML) keys can be broken today",
             broken,
-            "Replace them with RSA-2048 or larger, or P-256 keys. Publish the new certificate next to the old one before switching.",
+            "Replace them with RSA-2048 or larger, or P-384 keys. Publish the new certificate next to the old one before switching.",
         ));
     }
     let weak: Vec<String> = m

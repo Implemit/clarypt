@@ -322,7 +322,7 @@ dependencies = [
 
 [[package]]
 name = "clarypt-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -331,7 +331,7 @@ dependencies = [
 
 [[package]]
 name = "clarypt-egress"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "hickory-resolver",
  "ipnet",
@@ -343,7 +343,7 @@ dependencies = [
 
 [[package]]
 name = "clarypt-net"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "aws-lc-rs",
  "base64",
@@ -361,7 +361,7 @@ dependencies = [
 
 [[package]]
 name = "clarypt-tls"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "clarypt-core",
  "clarypt-egress",

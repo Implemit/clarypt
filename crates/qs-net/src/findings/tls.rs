@@ -234,6 +234,7 @@ pub fn tls_findings(r: &TlsReport) -> Vec<Finding> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+    let (mut breakable, mut breakable_certs) = (Vec::new(), Vec::new());
     for c in r.certificates.iter().filter(|c| c.position == 0) {
         let cert = &c.cert;
         let who = cert.subject.clone();
@@ -245,7 +246,7 @@ pub fn tls_findings(r: &TlsReport) -> Vec<Finding> {
                 Selected,
                 format!("Certificate uses a weak key: {}", cert.key.algorithm),
                 vec![who.clone()],
-                "Reissue the certificate with ECDSA P-256 or RSA 2048 or larger.",
+                "Reissue the certificate with ECDSA P-384 or RSA 2048 or larger.",
             ));
         }
         if cert.signature.status == QuantumStatus::ClassicallyBroken && !cert.self_issued {
@@ -319,19 +320,25 @@ pub fn tls_findings(r: &TlsReport) -> Vec<Finding> {
             }
         }
         if cert.key.status == QuantumStatus::QuantumVulnerable {
-            out.push(finding(
-                "tls.cert.quantum-vulnerable",
-                Severity::Low,
-                EcosystemBlocked,
-                Selected,
-                format!(
-                    "Certificate key can be broken by a quantum computer: {}",
-                    cert.key.algorithm
-                ),
-                vec![who],
-                "Track only. Public CAs do not issue ML-DSA certificates yet.",
-            ));
+            push_unique(&mut breakable, &cert.key.algorithm);
+            push_unique(&mut breakable_certs, &format!("{who}: {}", cert.key.algorithm));
         }
+    }
+    // A server can hold an RSA and an elliptic-curve certificate. Both go in the one
+    // finding, because frameworks can give their algorithms different dates.
+    if !breakable.is_empty() {
+        out.push(finding(
+            "tls.cert.quantum-vulnerable",
+            Severity::Low,
+            EcosystemBlocked,
+            Selected,
+            format!(
+                "Certificate key can be broken by a quantum computer: {}",
+                breakable.join(", ")
+            ),
+            breakable_certs,
+            "Track only. Public CAs do not issue ML-DSA certificates yet.",
+        ));
     }
     trust_findings(r, &mut out);
     client_auth_findings(r, &mut out);
@@ -655,6 +662,22 @@ mod tests {
                 .map(|f| (f.control, f.severity))
                 .collect::<Vec<_>>()
         };
+
+        // Two certificates are one finding, which names both algorithms.
+        let mut both = report_with(make_cert(now - 10 * 86_400, now + 80 * 86_400));
+        both.certificates[0].cert.key.algorithm = "ECDSA P-256".into();
+        both.certificates[0].cert.key.status = QuantumStatus::QuantumVulnerable;
+        let mut rsa = both.certificates[0].clone();
+        rsa.cert.key.algorithm = "RSA-2048".into();
+        both.certificates.push(rsa);
+        let found: Vec<_> = tls_findings(&both)
+            .into_iter()
+            .filter(|f| f.control == "tls.cert.quantum-vulnerable")
+            .collect();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].title.ends_with(": ECDSA P-256, RSA-2048"), "{found:?}");
+        assert_eq!(found[0].items.len(), 2, "{found:?}");
+        assert!(found[0].items[1].ends_with(": RSA-2048"), "{found:?}");
 
         assert_eq!(
             cert_controls(&report_with(make_cert(now - 80 * 86_400, now + 10 * 86_400))),

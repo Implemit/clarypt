@@ -13,6 +13,7 @@ pub mod digest;
 pub mod evidence;
 pub mod finding;
 pub mod framework;
+pub mod key_class;
 pub mod pci;
 pub mod policy;
 pub mod score;

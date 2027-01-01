@@ -14,8 +14,8 @@ readme.workspace = true
 workspace = true
 
 [dependencies]
-clarypt-core = { path = "../qs-core", version = "0.3.0" }
-clarypt-egress = { path = "../qs-egress", version = "0.3.0" }
+clarypt-core = { path = "../qs-core", version = "0.4.0" }
+clarypt-egress = { path = "../qs-egress", version = "0.4.0" }
 getrandom = "0.4.3"
 rustls = { version = "0.23.47", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }

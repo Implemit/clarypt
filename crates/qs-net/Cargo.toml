@@ -14,9 +14,9 @@ readme.workspace = true
 workspace = true
 
 [dependencies]
-clarypt-core = { path = "../qs-core", version = "0.3.0" }
-clarypt-egress = { path = "../qs-egress", version = "0.3.0" }
-clarypt-tls = { path = "../qs-tls", version = "0.3.0" }
+clarypt-core = { path = "../qs-core", version = "0.4.0" }
+clarypt-egress = { path = "../qs-egress", version = "0.4.0" }
+clarypt-tls = { path = "../qs-tls", version = "0.4.0" }
 aws-lc-rs = "1.19.0"
 base64 = "0.23.1"
 ipnet = "2.12.3"
@@ -32,5 +32,5 @@ tokio = { version = "1.54.1", features = ["net", "time", "io-util", "rt", "sync"
 openssl = ["clarypt-tls/openssl"]
 
 [dev-dependencies]
-clarypt-egress = { path = "../qs-egress", version = "0.3.0", features = ["test-loopback"] }
+clarypt-egress = { path = "../qs-egress", version = "0.4.0", features = ["test-loopback"] }
 tokio = { version = "1.54.1", features = ["rt", "macros"] }
